@@ -8,6 +8,7 @@
 
 mod crypto;
 mod db_commands;
+mod key_store;
 mod local_fs;
 mod ssh;
 mod storage;
@@ -15,11 +16,13 @@ mod storage;
 use std::sync::Mutex;
 
 use db_commands::{
-    clear_recent, create_connection, create_group, delete_connection, delete_group, get_setting,
-    list_groups, list_recent, rename_group, reorder_tree, set_setting, update_connection,
+    clear_all_credentials, clear_recent, create_connection, create_group, delete_connection,
+    delete_group, get_credential_status, get_setting, list_groups, list_recent, rename_group,
+    reorder_tree, set_setting, update_connection,
 };
 use local_fs::{local_drives, local_home, local_list, local_mkdir, local_remove, local_rename};
 use ssh::connect::{ssh_confirm_host_key, ssh_connect, ssh_test_connection};
+use ssh::discover::ssh_discover_keys;
 use ssh::sftp::{
     sftp_cancel_transfer, sftp_canonicalize, sftp_download_items, sftp_list, sftp_mkdir,
     sftp_remove, sftp_rename, sftp_resolve_conflict, sftp_upload_items, Transfers,
@@ -28,6 +31,7 @@ use ssh::shell::{ssh_disconnect, ssh_resize, ssh_send};
 use ssh::{HostKeyState, SshManager};
 use storage::{Db, Storage};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 /// 应用入口：数据库固定存放于系统默认应用数据目录（与安装位置无关）。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -57,8 +61,19 @@ pub fn run() {
         .setup(|app| {
             // 初始化数据库存储与会话管理器，注册为全局状态
             let data_dir = app.path().app_data_dir()?;
-            let storage =
-                Storage::open(&data_dir).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let storage = match Storage::open(&data_dir) {
+                Ok(storage) => storage,
+                Err(e) => {
+                    app.dialog()
+                        .message(format!(
+                            "无法打开数据库或系统凭据库。\n\n{e}\n\n请解锁系统凭据库后重试。"
+                        ))
+                        .title("Anoterm 启动失败")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    return Err(std::io::Error::other(e).into());
+                }
+            };
             app.manage(Db(Mutex::new(storage)));
             app.manage(SshManager(Default::default()));
             app.manage(HostKeyState::default());
@@ -101,6 +116,8 @@ pub fn run() {
             create_connection,
             update_connection,
             delete_connection,
+            clear_all_credentials,
+            get_credential_status,
             reorder_tree,
             list_recent,
             clear_recent,
@@ -110,6 +127,7 @@ pub fn run() {
             ssh_connect,
             ssh_test_connection,
             ssh_confirm_host_key,
+            ssh_discover_keys,
             ssh_send,
             ssh_resize,
             ssh_disconnect,

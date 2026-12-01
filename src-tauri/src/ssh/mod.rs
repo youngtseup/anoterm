@@ -1,13 +1,35 @@
 //! SSH / SFTP 会话管理模块。
 //!
-//! 负责维护每个 tab 会话（`SshManager`）的状态，并拆分为三个子模块：
+//! 负责维护每个 tab 会话（`SshManager`）的状态，并拆分为以下子模块：
 //! - [`connect`]：建立 SSH 连接（认证、打开 shell/SFTP 通道）
 //! - [`shell`]：SSH 终端的数据泵（事件转发）与终端命令
 //! - [`sftp`]：SFTP 文件操作命令
+//! - [`discover`]：`.ssh` 私钥发现
 
 pub mod connect;
+pub mod discover;
 pub mod sftp;
 pub mod shell;
+
+/// 从文件头识别加密私钥（PKCS8 / PKCS5 / PPK）；
+/// OpenSSH 格式无法从头部判断（返回 None，由加载结果推断）。
+pub(crate) fn detect_encrypted_by_header(content: &str) -> Option<bool> {
+    if content.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
+        return Some(true);
+    }
+    if content.contains("Proc-Type: 4,ENCRYPTED") {
+        return Some(true);
+    }
+    if content.trim_start().starts_with("PuTTY-User-Key-File-") {
+        for line in content.lines() {
+            if let Some(v) = line.strip_prefix("Encryption:") {
+                return Some(v.trim() != "none");
+            }
+        }
+        return Some(false);
+    }
+    None
+}
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

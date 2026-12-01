@@ -1,6 +1,11 @@
 //! 数据库相关的 Tauri 命令：分组、连接与最近连接的增删改查。
 
-use crate::storage::{ConnectionInput, ConnectionOrder, Db, Group, RecentConnection};
+use zeroize::Zeroize;
+
+use crate::key_store::CredentialKind;
+use crate::storage::{
+    ConnectionInput, ConnectionOrder, CredentialStatus, Db, Group, RecentConnection,
+};
 
 /// 列出全部分组（含各自连接）。
 #[tauri::command]
@@ -44,8 +49,14 @@ pub fn create_connection(
     state: tauri::State<'_, Db>,
     input: ConnectionInput,
 ) -> Result<crate::storage::Connection, String> {
-    let mut storage = state.0.lock().map_err(|e| e.to_string())?;
-    storage.create_connection(&input).map_err(|e| e.to_string())
+    let mut input = input;
+    let result = {
+        let mut storage = state.0.lock().map_err(|e| e.to_string())?;
+        storage.create_connection(&input)
+    };
+    input.password.zeroize();
+    input.key_passphrase.zeroize();
+    result.map_err(|e| e.to_string())
 }
 
 /// 更新连接。
@@ -55,10 +66,63 @@ pub fn update_connection(
     id: String,
     input: ConnectionInput,
 ) -> Result<(), String> {
-    let mut storage = state.0.lock().map_err(|e| e.to_string())?;
-    storage
-        .update_connection(&id, &input)
-        .map_err(|e| e.to_string())
+    let mut input = input;
+    let result = {
+        let mut storage = state.0.lock().map_err(|e| e.to_string())?;
+        storage.update_connection(&id, &input)
+    };
+    input.password.zeroize();
+    input.key_passphrase.zeroize();
+    result.map_err(|e| e.to_string())
+}
+
+/// 检查连接在系统凭据库中的凭据是否仍可用。
+#[tauri::command]
+pub async fn get_credential_status(
+    state: tauri::State<'_, Db>,
+    id: String,
+) -> Result<Option<CredentialStatus>, String> {
+    let (presence, store) = {
+        let storage = state.0.lock().map_err(|e| e.to_string())?;
+        (
+            storage
+                .credential_presence(&id)
+                .map_err(|e| e.to_string())?,
+            storage.credential_store_handle(),
+        )
+    };
+    let Some((password_saved, passphrase_saved)) = presence else {
+        return Ok(None);
+    };
+
+    let status =
+        tauri::async_runtime::spawn_blocking(move || -> Result<CredentialStatus, String> {
+            let password_available = if password_saved {
+                store
+                    .get(CredentialKind::Password, &id)
+                    .map_err(|e| e.to_string())?
+                    .is_some()
+            } else {
+                false
+            };
+            let passphrase_available = if passphrase_saved {
+                store
+                    .get(CredentialKind::Passphrase, &id)
+                    .map_err(|e| e.to_string())?
+                    .is_some()
+            } else {
+                false
+            };
+            Ok(CredentialStatus {
+                password_saved,
+                password_available,
+                passphrase_saved,
+                passphrase_available,
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Some(status))
 }
 
 /// 删除连接。
@@ -66,6 +130,13 @@ pub fn update_connection(
 pub fn delete_connection(state: tauri::State<'_, Db>, id: String) -> Result<(), String> {
     let mut storage = state.0.lock().map_err(|e| e.to_string())?;
     storage.delete_connection(&id).map_err(|e| e.to_string())
+}
+
+/// 清除所有已保存凭据（系统凭据库 + 数据库口令字段），保留连接记录。
+#[tauri::command]
+pub fn clear_all_credentials(state: tauri::State<'_, Db>) -> Result<usize, String> {
+    let mut storage = state.0.lock().map_err(|e| e.to_string())?;
+    storage.clear_all_credentials()
 }
 
 /// 保存拖拽后的分组顺序、连接归属与连接顺序。

@@ -423,10 +423,7 @@ fn finish_transfer(transfers: &Transfers, id: &str) {
 
 /// 取路径最后一段作为显示名称。
 fn display_name(path: &str) -> String {
-    path.rsplit(|c| c == '/' || c == '\\')
-        .next()
-        .unwrap_or(path)
-        .to_string()
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
 /// 为文件/目录名追加序号；文件把序号插在扩展名前。

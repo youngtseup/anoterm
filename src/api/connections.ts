@@ -6,7 +6,14 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import type { AddConnInput, Connection, Group, RecentItem, TreeOrder } from "../types";
+import type {
+  AddConnInput,
+  Connection,
+  CredentialStatus,
+  Group,
+  RecentItem,
+  TreeOrder,
+} from "../types";
 
 /** 后端返回的连接原始结构（snake_case） */
 interface RawConnection {
@@ -16,12 +23,12 @@ interface RawConnection {
   host: string;
   port: number;
   username: string;
-  password: string;
   remark: string;
   group_id: string;
   auth_type: string;
   private_key_path: string;
-  key_passphrase: string;
+  has_password: boolean;
+  has_key_passphrase: boolean;
 }
 
 /** 后端返回的分组原始结构 */
@@ -52,12 +59,12 @@ function toConnection(raw: RawConnection): Connection {
     host: raw.host,
     port: raw.port,
     username: raw.username,
-    password: raw.password,
     remark: raw.remark,
     groupId: raw.group_id,
     authType: raw.auth_type,
     privateKeyPath: raw.private_key_path,
-    keyPassphrase: raw.key_passphrase,
+    hasPassword: raw.has_password,
+    hasKeyPassphrase: raw.has_key_passphrase,
   };
 }
 
@@ -91,6 +98,11 @@ function toInput(input: AddConnInput) {
 /** 列出全部分组（含连接） */
 export async function listGroups(): Promise<Group[]> {
   return (await invoke<RawGroup[]>("list_groups")).map(toGroup);
+}
+
+/** 检查连接在系统凭据库中的凭据是否仍可用 */
+export async function getCredentialStatus(id: string): Promise<CredentialStatus | null> {
+  return await invoke<CredentialStatus | null>("get_credential_status", { id });
 }
 
 /** 新建分组 */

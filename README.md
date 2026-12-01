@@ -25,25 +25,25 @@ Anoterm 是一款基于 **Tauri 2 + Vue 3 + Rust** 的跨平台 SSH/SFTP 客户�
 ## 功能特性
 
 - **连接管理**：分组树形展示，支持分组与连接的增删改查。
-- **多种认证方式**：密码或私钥（OpenSSH / PEM / PPK，支持加密私钥口令），编辑连接时可一键测试连通性。
+- **多种认证方式**：密码或私钥（OpenSSH / PEM / PPK，支持加密私钥口令），可从 `~/.ssh` 发现并选择私钥，编辑连接时可一键测试连通性。
 - **主机密钥校验**：TOFU 模式，首次连接确认并保存指纹，密钥变更时告警，降低中间人攻击风险。
 - **多标签 SSH 终端**：同一连接可打开多个标签，基于 xterm.js 渲染，标签切换时终端会话保活。
 - **SFTP 文件管理**：单栏 / 左右双栏两种视图（右键标签栏的 SFTP 标签切换），双栏可在本地与远端之间互传文件（含文件夹递归），传输带进度条且可随时取消；支持地址栏跳转、新建、重命名、删除与右键菜单。
 - **三种会话类型**：SSH、SFTP、SSH + SFTP，可在同一标签内切换终端与文件视图。
 - **仪表盘与最近连接**：展示分组数、连接数与已连接会话数，最近连接支持一键重连。
 - **主题与布局**：亮色 / 暗色主题，侧边栏可收起。
-- **本地持久化**：SQLite 存储分组、连接与最近记录；连接凭据经 AES-256-GCM 加密，私钥仅保存文件路径。
+- **本地持久化**：SQLite 存储分组、连接与最近记录；连接密码与私钥口令均保存在系统凭据库，私钥仅保存文件路径。
 - **自动更新**：内置 Tauri Updater，更新包经 minisign 签名校验。
 
 ## 下载安装
 
 前往 [Releases](https://github.com/youngtseup/anoterm/releases/latest) 下载对应平台的安装包：
 
-| 平台 | 架构 | 安装包 |
-| --- | --- | --- |
-| Windows | x64 | `Anoterm_<版本>_x64-setup.exe`（NSIS） |
-| macOS | Universal | `Anoterm_<版本>_universal.dmg`（Apple Silicon / Intel 通用） |
-| Linux | x64 / arm64 | `.AppImage`（免安装）、`.deb` |
+| 平台    | 架构        | 安装包                                                       |
+| ------- | ----------- | ------------------------------------------------------------ |
+| Windows | x64         | `Anoterm_<版本>_x64-setup.exe`（NSIS）                       |
+| macOS   | Universal   | `Anoterm_<版本>_universal.dmg`（Apple Silicon / Intel 通用） |
+| Linux   | x64 / arm64 | `.AppImage`（免安装）、`.deb`                                |
 
 安装包暂未做代码签名：
 
@@ -70,12 +70,12 @@ chmod +x Anoterm_*.AppImage
 
 常用快捷键：
 
-| 快捷键 | 功能 |
-| --- | --- |
-| `Ctrl/Cmd + C` | 有选区时复制选中文本 |
-| `Ctrl + C` | 无选区时向远端发送中断信号（SIGINT） |
-| `Ctrl/Cmd + V` | 粘贴 |
-| `Ctrl + Tab` / `Ctrl + Shift + Tab` | 在 SSH / SFTP 子视图间切换 |
+| 快捷键                              | 功能                                 |
+| ----------------------------------- | ------------------------------------ |
+| `Ctrl/Cmd + C`                      | 有选区时复制选中文本                 |
+| `Ctrl + C`                          | 无选区时向远端发送中断信号（SIGINT） |
+| `Ctrl/Cmd + V`                      | 粘贴                                 |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | 在 SSH / SFTP 子视图间切换           |
 
 ## 自动更新
 
@@ -88,14 +88,14 @@ chmod +x Anoterm_*.AppImage
 
 ## 技术栈
 
-| 层 | 技术 |
-| --- | --- |
-| 桌面框架 | [Tauri 2](https://v2.tauri.app)（Rust） |
-| 前端 | [Vue 3](https://vuejs.org)（`<script setup>`）+ TypeScript + Vite |
-| UI | [shadcn-vue](https://www.shadcn-vue.com) + [Tailwind CSS](https://tailwindcss.com) |
-| 终端 | [xterm.js](https://xtermjs.org) |
-| SSH / SFTP | [russh](https://github.com/warp-tech/russh)（Rust 原生实现） |
-| 存储 | SQLite（rusqlite，bundled） |
+| 层         | 技术                                                                               |
+| ---------- | ---------------------------------------------------------------------------------- |
+| 桌面框架   | [Tauri 2](https://v2.tauri.app)（Rust）                                            |
+| 前端       | [Vue 3](https://vuejs.org)（`<script setup>`）+ TypeScript + Vite                  |
+| UI         | [shadcn-vue](https://www.shadcn-vue.com) + [Tailwind CSS](https://tailwindcss.com) |
+| 终端       | [xterm.js](https://xtermjs.org)                                                    |
+| SSH / SFTP | [russh](https://github.com/warp-tech/russh)（Rust 原生实现）                       |
+| 存储       | SQLite（rusqlite，bundled）                                                        |
 
 ## 本地开发
 
@@ -120,19 +120,21 @@ pnpm tauri dev
 
 ### 常用命令
 
-| 命令 | 说明 |
-| --- | --- |
-| `pnpm tauri dev` | 启动开发环境（前端热更新 + Rust 调试构建） |
-| `pnpm build` | 前端类型检查与构建 |
-| `pnpm run version <版本>` | 同步修改四处版本号（`package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock`） |
-| `pnpm format` / `pnpm format:check` | Prettier 格式化 / 格式校验 |
-| `cargo fmt --manifest-path src-tauri/Cargo.toml` | Rust 格式化 |
-| `cargo clippy --manifest-path src-tauri/Cargo.toml` | Rust 静态检查 |
-| `pnpm tauri icon <图片路径>` | 由 1024×1024 PNG 生成全套应用图标 |
+| 命令                                                    | 说明                                                                                   |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `pnpm tauri dev`                                        | 启动开发环境（前端热更新 + Rust 调试构建）                                             |
+| `pnpm build`                                            | 前端类型检查与构建                                                                     |
+| `pnpm test`                                             | 前端单元测试（Vitest）                                                                 |
+| `pnpm run version <版本>`                               | 同步修改四处版本号（`package.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock`） |
+| `pnpm format` / `pnpm format:check`                     | Prettier 格式化 / 格式校验                                                             |
+| `cargo fmt --manifest-path src-tauri/Cargo.toml`        | Rust 格式化                                                                            |
+| `cargo clippy --manifest-path src-tauri/Cargo.toml`     | Rust 静态检查                                                                          |
+| `cargo test --manifest-path src-tauri/Cargo.toml --lib` | Rust 单元测试                                                                          |
+| `pnpm tauri icon <图片路径>`                            | 由 1024×1024 PNG 生成全套应用图标                                                      |
 
 修改版本号只需执行 `pnpm run version 0.3.0`；不带参数时以 `package.json` 当前版本对齐其余三个文件。
 
-修改代码后请确保 `pnpm format:check` 与 `cargo clippy` 通过（`src/components/ui` 为生成代码，不参与 Prettier 检查）。
+修改代码后请确保 `pnpm format:check`、`pnpm test`、`cargo clippy`、`cargo test` 通过（`src/components/ui` 为生成代码，不参与 Prettier 检查）。
 
 ### 项目结构
 
@@ -184,11 +186,11 @@ pnpm tauri build
 
 ### 产物位置
 
-| 平台 | 安装包 | 更新包（自动更新使用） |
-| --- | --- | --- |
-| Windows | `src-tauri/target/release/bundle/nsis/Anoterm_<版本>_x64-setup.exe` | 同左（`.exe` 直接被 updater 复用）+ `.sig` |
-| macOS | `.../bundle/dmg/Anoterm_<版本>_universal.dmg` | `.../bundle/macos/Anoterm.app.tar.gz` + `.sig` |
-| Linux | `.../bundle/appimage/*.AppImage`、`.../bundle/deb/*.deb` | `.AppImage` 本身 + `.AppImage.sig` |
+| 平台    | 安装包                                                              | 更新包（自动更新使用）                         |
+| ------- | ------------------------------------------------------------------- | ---------------------------------------------- |
+| Windows | `src-tauri/target/release/bundle/nsis/Anoterm_<版本>_x64-setup.exe` | 同左（`.exe` 直接被 updater 复用）+ `.sig`     |
+| macOS   | `.../bundle/dmg/Anoterm_<版本>_universal.dmg`                       | `.../bundle/macos/Anoterm.app.tar.gz` + `.sig` |
+| Linux   | `.../bundle/appimage/*.AppImage`、`.../bundle/deb/*.deb`            | `.AppImage` 本身 + `.AppImage.sig`             |
 
 - Windows 使用 NSIS 中文安装向导，安装时可自定义目录。
 - Linux 仅构建 `.deb` 与 `.AppImage`，配置见 `src-tauri/tauri.linux.conf.json`。
@@ -212,10 +214,10 @@ pnpm tauri build
 
 首次发布需在仓库 `Settings → Secrets and variables → Actions` 配置：
 
-| Secret | 值 |
-| --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` | `src-tauri/.tauri/anoterm.key` 的完整内容 |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成密钥时设置的口令（未设置则无需配置） |
+| Secret                               | 值                                        |
+| ------------------------------------ | ----------------------------------------- |
+| `TAURI_SIGNING_PRIVATE_KEY`          | `src-tauri/.tauri/anoterm.key` 的完整内容 |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成密钥时设置的口令（未设置则无需配置）  |
 
 > **重要**：签名私钥位于 `src-tauri/.tauri/anoterm.key`（已 gitignore），请妥善备份；丢失后无法发布可被旧版本接受的更新。
 
@@ -265,15 +267,17 @@ chmod +x Anoterm_*.AppImage
 
 数据库固定存放在系统应用数据目录，与安装位置无关：
 
-| 环境 | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| 正式版 | `%APPDATA%\top.youngtse.anoterm\anoterm.db` | `~/Library/Application Support/top.youngtse.anoterm/anoterm.db` | `~/.local/share/top.youngtse.anoterm/anoterm.db` |
+| 环境     | Windows                                         | macOS                                                               | Linux                                                |
+| -------- | ----------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------- |
+| 正式版   | `%APPDATA%\top.youngtse.anoterm\anoterm.db`     | `~/Library/Application Support/top.youngtse.anoterm/anoterm.db`     | `~/.local/share/top.youngtse.anoterm/anoterm.db`     |
 | 开发模式 | `%APPDATA%\top.youngtse.anoterm.dev\anoterm.db` | `~/Library/Application Support/top.youngtse.anoterm.dev/anoterm.db` | `~/.local/share/top.youngtse.anoterm.dev/anoterm.db` |
 
 </details>
 
 <details>
 <summary><b>如何卸载并清除数据？</b></summary>
+
+> 连接密码与私钥口令保存在系统凭据库（Windows 凭据管理器 / macOS Keychain / Linux Secret Service），删除数据库或卸载应用不会自动删除这些条目。卸载前请在应用内使用「设置 → 安全 → 清除所有已保存凭据」，或在系统中手动删除服务名为 `top.youngtse.anoterm`（开发模式为 `top.youngtse.anoterm.dev`）的条目。
 
 **Windows**：通过「应用和功能」卸载。卸载向导提供「删除应用数据」复选框：勾选会同时删除数据库目录（`%APPDATA%\top.youngtse.anoterm`）与 WebView2 缓存目录（`%LOCALAPPDATA%\top.youngtse.anoterm`）；不勾选则保留数据，便于重装后继续使用。
 
@@ -296,8 +300,11 @@ rm -rf "$HOME/Library/Application Support/top.youngtse.anoterm" \
 
 ## 安全说明
 
-- 连接密码与私钥口令通过 AES-256-GCM 加密后存入 SQLite，使用连接时由后端解密认证；私钥本身不复制入库，只保存文件路径。
-- 当前加密主密钥为内置常量，可防止直接读取数据库文件获取明文，但无法抵御二进制逆向提取。后续计划接入系统凭据库（keyring / DPAPI / Keychain）。
+- 连接密码与私钥口令均按连接保存为系统凭据库中的独立条目（Windows 凭据管理器 / macOS Keychain / Linux Secret Service），数据库只保存占位标记；私钥本身不复制入库，只保存文件路径。
+- 旧版 `enc:v1` / `enc:v2` 数据会在启动时自动迁移到系统凭据库并清理残留，迁移完成后删除旧主密钥；迁移失败会中止启动。清理系统凭据库或把数据库迁移到其他用户/机器后，需要重新录入对应凭据。
+- `.ssh` 发现功能只在用户点击时只读扫描 `~/.ssh`，仅返回路径与元数据，不上传私钥内容；私钥口令仍由用户输入并保存到系统凭据库。
+- 修改连接的主机、端口、用户名、认证方式或私钥文件后，需要重新输入对应凭据；可在“设置 → 安全”中清除所有已保存凭据。
+- Linux 需要可用的 Secret Service（GNOME Keyring / KWallet）；凭据库不可用时会提示并退出，请先解锁或配置系统凭据服务。
 - 首次连接采用 TOFU 主机密钥校验，指纹变更时会要求用户确认，避免静默接受新密钥。
 - 安装包暂未做代码签名，请从本仓库 Releases 页面下载。
 

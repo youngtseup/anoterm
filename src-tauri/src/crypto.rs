@@ -1,74 +1,89 @@
-//! 连接密码加密模块。
+//! 旧版凭据解密（仅供启动迁移使用）。
 //!
-//! 使用 AES-256-GCM 对密码加密后存入数据库，避免明文直读。
-//! 存储格式：`enc:v1:<base64(iv(12B) + ciphertext + tag(16B))>`
-//!
-//! 说明：主密钥为内置固定常量（当前阶段选择），防护目标是"无法直接查看
-//! 数据库文件"；二进制逆向可提取密钥，后续可升级为系统凭据库（keyring）保护。
+//! v1 使用内置固定密钥；v2 使用旧版系统凭据库中的主密钥。新版本所有
+//! 连接密码与私钥口令均直接保存在系统凭据库，不再写入数据库密文。
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine as _;
-use rand::RngCore;
 
-/// 加密值前缀标记；解密时以此识别已加密数据，旧明文（无前缀）原样返回
-const PREFIX: &str = "enc:v1:";
+/// 旧版 v1 加密值前缀。
+const PREFIX_V1: &str = "enc:v1:";
+/// 旧版 v2 加密值前缀。
+const PREFIX_V2: &str = "enc:v2:";
 
-/// 内置固定主密钥（32 字节 = AES-256）
-const MASTER_KEY: [u8; 32] = [
+/// 旧版内置固定主密钥（32 字节），仅用于解密历史数据。
+const LEGACY_MASTER_KEY_V1: [u8; 32] = [
     0x5f, 0x1a, 0x8c, 0x3e, 0x9d, 0x2b, 0x47, 0xf0, 0x6c, 0x81, 0x04, 0xab, 0x7d, 0x33, 0xe9, 0x52,
     0x0d, 0x96, 0xb4, 0x2e, 0x71, 0xc8, 0x5a, 0x13, 0x88, 0x42, 0xdf, 0x60, 0x35, 0xa7, 0x19, 0x6b,
 ];
 
-/// 加密明文密码，返回 `enc:v1:` 前缀的存储值。
-pub fn encrypt_password(plain: &str) -> Result<String, String> {
-    let cipher = Aes256Gcm::new_from_slice(&MASTER_KEY).map_err(|e| e.to_string())?;
+/// 解密旧版 v1 数据。
+pub fn decrypt_legacy_v1(stored: &str) -> Result<String, String> {
+    let b64 = stored
+        .strip_prefix(PREFIX_V1)
+        .ok_or_else(|| "不是旧版 v1 加密数据".to_string())?;
+    decrypt_payload(&LEGACY_MASTER_KEY_V1, b64)
+}
 
-    // 随机 12 字节 IV（GCM 要求 nonce 不重复使用）
-    let mut iv = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut iv);
+/// 解密旧版 v2 数据（需要旧主密钥）。
+pub fn decrypt_legacy_v2(stored: &str, key: &[u8; 32]) -> Result<String, String> {
+    let b64 = stored
+        .strip_prefix(PREFIX_V2)
+        .ok_or_else(|| "不是旧版 v2 加密数据".to_string())?;
+    decrypt_payload(key, b64)
+}
 
-    let nonce = Nonce::from_slice(&iv);
+/// 判断是否为旧版 v1 加密格式。
+pub fn is_encrypted_v1(stored: &str) -> bool {
+    stored.starts_with(PREFIX_V1)
+}
+
+/// 判断是否为旧版 v2 加密格式。
+pub fn is_encrypted_v2(stored: &str) -> bool {
+    stored.starts_with(PREFIX_V2)
+}
+
+fn decrypt_payload(key: &[u8], b64: &str) -> Result<String, String> {
+    let payload = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("凭据数据解码失败: {e}"))?;
+    if payload.len() < 12 + 16 {
+        return Err("凭据数据长度非法".to_string());
+    }
+    let (iv, ct) = payload.split_at(12);
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
+    let plain = cipher
+        .decrypt(Nonce::from_slice(iv), ct)
+        .map_err(|_| "凭据解密失败（密钥不匹配或数据损坏）".to_string())?;
+    String::from_utf8(plain).map_err(|e| format!("凭据解码失败: {e}"))
+}
+
+#[cfg(test)]
+fn encrypt_payload(key: &[u8], plain: &str, iv: [u8; 12]) -> String {
+    let cipher = Aes256Gcm::new_from_slice(key).unwrap();
     let ciphertext = cipher
-        .encrypt(nonce, plain.as_bytes())
-        .map_err(|e| format!("密码加密失败: {e}"))?;
-
-    // iv + ciphertext(含 tag) 拼接后 base64
+        .encrypt(Nonce::from_slice(&iv), plain.as_bytes())
+        .unwrap();
     let mut payload = Vec::with_capacity(iv.len() + ciphertext.len());
     payload.extend_from_slice(&iv);
     payload.extend_from_slice(&ciphertext);
-    Ok(format!(
-        "{PREFIX}{}",
-        base64::engine::general_purpose::STANDARD.encode(payload)
-    ))
+    base64::engine::general_purpose::STANDARD.encode(payload)
 }
 
-/// 解密存储的密码。
-///
-/// - 带 `enc:v1:` 前缀：解密返回明文
-/// - 无前缀（旧版明文数据）：原样返回，兼容迁移前数据
-pub fn decrypt_password(stored: &str) -> Result<String, String> {
-    if let Some(b64) = stored.strip_prefix(PREFIX) {
-        let payload = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|e| format!("密码数据解码失败: {e}"))?;
-        if payload.len() < 12 + 16 {
-            return Err("密码数据长度非法".to_string());
-        }
-        let (iv, ct) = payload.split_at(12);
-        let cipher = Aes256Gcm::new_from_slice(&MASTER_KEY).map_err(|e| e.to_string())?;
-        let plain = cipher
-            .decrypt(Nonce::from_slice(iv), ct)
-            .map_err(|_| "密码解密失败（密钥不匹配或数据损坏）".to_string())?;
-        String::from_utf8(plain).map_err(|e| format!("密码解码失败: {e}"))
-    } else {
-        Ok(stored.to_string())
-    }
+/// 构造旧版 v1 密文（仅测试使用）。
+#[cfg(test)]
+pub(crate) fn encrypt_legacy_v1_for_test(plain: &str) -> String {
+    format!(
+        "{PREFIX_V1}{}",
+        encrypt_payload(&LEGACY_MASTER_KEY_V1, plain, [3u8; 12])
+    )
 }
 
-/// 判断是否为已加密的存储值。
-pub fn is_encrypted(stored: &str) -> bool {
-    stored.starts_with(PREFIX)
+/// 构造旧版 v2 密文（仅测试使用）。
+#[cfg(test)]
+pub(crate) fn encrypt_legacy_v2_for_test(plain: &str, key: &[u8; 32]) -> String {
+    format!("{PREFIX_V2}{}", encrypt_payload(key, plain, [4u8; 12]))
 }
 
 #[cfg(test)]
@@ -76,31 +91,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encrypt_decrypt_roundtrip() {
-        let enc = encrypt_password("P@ssw0rd!").unwrap();
-        assert!(enc.starts_with(PREFIX));
-        assert_eq!(decrypt_password(&enc).unwrap(), "P@ssw0rd!");
+    fn decrypts_legacy_v1() {
+        let stored = encrypt_legacy_v1_for_test("old-secret");
+        assert!(is_encrypted_v1(&stored));
+        assert_eq!(decrypt_legacy_v1(&stored).unwrap(), "old-secret");
     }
 
     #[test]
-    fn decrypt_plain_passthrough() {
-        assert_eq!(decrypt_password("legacy-plain").unwrap(), "legacy-plain");
-        assert!(!is_encrypted("legacy-plain"));
-        assert!(is_encrypted(&encrypt_password("x").unwrap()));
+    fn decrypts_legacy_v2_with_key() {
+        let key = [9u8; 32];
+        let stored = encrypt_legacy_v2_for_test("v2-secret", &key);
+        assert!(is_encrypted_v2(&stored));
+        assert_eq!(decrypt_legacy_v2(&stored, &key).unwrap(), "v2-secret");
     }
 
     #[test]
-    fn ciphertext_differs_per_call() {
-        // 每次加密使用随机 IV，同一明文两次加密结果不同
-        let a = encrypt_password("same").unwrap();
-        let b = encrypt_password("same").unwrap();
-        assert_ne!(a, b);
+    fn decrypt_with_wrong_key_fails() {
+        let stored = encrypt_legacy_v2_for_test("secret", &[9u8; 32]);
+        assert!(decrypt_legacy_v2(&stored, &[1u8; 32]).is_err());
     }
 
     #[test]
     fn decrypt_tampered_fails() {
-        let mut enc = encrypt_password("secret").unwrap();
-        enc.push('A');
-        assert!(decrypt_password(&enc).is_err());
+        let mut stored = encrypt_legacy_v1_for_test("secret");
+        stored.push('A');
+        assert!(decrypt_legacy_v1(&stored).is_err());
+    }
+
+    #[test]
+    fn rejects_plaintext_and_wrong_version() {
+        assert!(decrypt_legacy_v1("legacy-plain").is_err());
+        assert!(decrypt_legacy_v2("enc:v1:abcd", &[9u8; 32]).is_err());
+        assert!(!is_encrypted_v1("legacy-plain"));
+        assert!(!is_encrypted_v2("enc:v1:abcd"));
     }
 }

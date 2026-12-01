@@ -2,7 +2,7 @@
  * 全局类型定义与类型相关工具函数。
  */
 
-/** 连接记录（与后端 connections 表对应，字段为 camelCase） */
+/** 连接记录（与后端 connections 表对应，字段为 camelCase；不包含凭据） */
 export interface Connection {
   id: string;
   name: string;
@@ -11,15 +11,33 @@ export interface Connection {
   host: string;
   port: number;
   username: string;
-  password: string;
   remark: string;
   groupId: string;
   /** 认证方式：password | key */
   authType: string;
   /** 私钥文件路径（引用，不复制内容入库） */
   privateKeyPath: string;
-  /** 私钥口令（加密存储，可为空） */
-  keyPassphrase: string;
+  /** 是否已保存密码 */
+  hasPassword: boolean;
+  /** 是否已保存私钥口令 */
+  hasKeyPassphrase: boolean;
+}
+
+/** 系统凭据库中的凭据可用状态 */
+export interface CredentialStatus {
+  passwordSaved: boolean;
+  passwordAvailable: boolean;
+  passphraseSaved: boolean;
+  passphraseAvailable: boolean;
+}
+
+/** `.ssh` 中发现的私钥候选（仅元数据） */
+export interface SshKeyCandidate {
+  path: string;
+  fileName: string;
+  keyType: string | null;
+  encrypted: boolean | null;
+  permissionWarning: string | null;
 }
 
 /** 未分组连接在侧边栏中的虚拟分组 id（与后端保持一致） */

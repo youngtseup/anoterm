@@ -33,7 +33,11 @@
           </aside>
 
           <section class="min-w-0 flex-1 overflow-y-auto p-6">
-            <component :is="activeSection.component" :key="activeSection.id" />
+            <component
+              :is="activeSection.component"
+              :key="activeSection.id"
+              @credentials-cleared="handleCredentialsCleared"
+            />
           </section>
         </div>
 
@@ -57,13 +61,14 @@
  */
 import { computed, markRaw, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import { Info, Palette } from "@lucide/vue";
+import { Info, Palette, ShieldCheck } from "@lucide/vue";
 import { notifyError } from "../api";
 import { useTheme } from "../composables/useTheme";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import AppearanceSettings from "./settings/AppearanceSettings.vue";
 import AboutSettings from "./settings/AboutSettings.vue";
+import SecuritySettings from "./settings/SecuritySettings.vue";
 
 const sections = [
   {
@@ -71,6 +76,12 @@ const sections = [
     label: "外观",
     icon: markRaw(Palette),
     component: markRaw(AppearanceSettings),
+  },
+  {
+    id: "security",
+    label: "安全",
+    icon: markRaw(ShieldCheck),
+    component: markRaw(SecuritySettings),
   },
   {
     id: "about",
@@ -86,7 +97,12 @@ const props = defineProps<{ modelValue: boolean }>();
 
 const emit = defineEmits<{
   "update:modelValue": [value: boolean];
+  "credentials-cleared": [];
 }>();
+
+function handleCredentialsCleared() {
+  emit("credentials-cleared");
+}
 
 const { beginAppearanceDraft, discardAppearanceDraft, commitAppearanceDraft } = useTheme();
 

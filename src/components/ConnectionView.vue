@@ -59,16 +59,6 @@ onMounted(async () => {
     await invoke("ssh_connect", {
       connId: props.tabId,
       connectionId: props.connection.id,
-      host: props.connection.host,
-      port: props.connection.port,
-      username: props.connection.username,
-      password: props.connection.password,
-      authType: props.connection.authType,
-      privateKeyPath: props.connection.privateKeyPath,
-      keyPassphrase: props.connection.keyPassphrase,
-      name: props.connection.name,
-      remark: props.connection.remark,
-      sessionType: props.connection.type,
       ...(size ? { cols: size.cols, rows: size.rows } : {}),
     });
     ready.value = true;

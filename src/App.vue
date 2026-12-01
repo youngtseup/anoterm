@@ -98,9 +98,10 @@
       :groups="groups"
       :initial="connDialog.target"
       :preset-group-id="connDialog.presetGroupId"
+      :saving="connSaving"
       @submit="handleConnSubmit"
     />
-    <SettingsDialog v-model="settingsOpen" />
+    <SettingsDialog v-model="settingsOpen" @credentials-cleared="refresh" />
 
     <!-- 通用确认对话框 -->
     <AlertDialog v-model:open="confirmOpen">
@@ -327,6 +328,8 @@ const connDialog = ref<{ open: boolean; target: Connection | null; presetGroupId
   target: null,
   presetGroupId: "",
 });
+/** 连接保存请求进行中（保持对话框打开，避免失败时丢失表单） */
+const connSaving = ref(false);
 
 // ---------- 确认对话框 ----------
 const confirmOpen = ref(false);
@@ -510,6 +513,8 @@ function openEditConn(conn: Connection) {
 }
 
 async function handleConnSubmit(input: AddConnInput) {
+  if (connSaving.value) return;
+  connSaving.value = true;
   try {
     const target = connDialog.value.target;
     if (target) {
@@ -520,8 +525,11 @@ async function handleConnSubmit(input: AddConnInput) {
       toast.success("连接已创建");
     }
     await refresh();
+    connDialog.value.open = false;
   } catch (e) {
     notifyError(e);
+  } finally {
+    connSaving.value = false;
   }
 }
 

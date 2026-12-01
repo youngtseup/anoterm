@@ -11,11 +11,12 @@ use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
-use crate::crypto::decrypt_password;
+use crate::ssh::detect_encrypted_by_header;
 use crate::ssh::shell::pump;
 use crate::ssh::{ConnState, HostKeyState, SshHandle, SshManager};
-use crate::storage::Db;
+use crate::storage::{resolve_connection_auth, Connection, Db};
 
 /// 主机密钥确认事件负载（首次连接 / 指纹变更）。
 #[derive(Clone, Serialize)]
@@ -148,26 +149,6 @@ impl client::Handler for SshHandler {
     }
 }
 
-/// 从文件头识别加密私钥（PKCS8 / PKCS5 / PPK）；
-/// OpenSSH 格式无法从头部判断（返回 None，由加载结果推断）。
-fn detect_encrypted_by_header(content: &str) -> Option<bool> {
-    if content.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
-        return Some(true);
-    }
-    if content.contains("Proc-Type: 4,ENCRYPTED") {
-        return Some(true);
-    }
-    if content.trim_start().starts_with("PuTTY-User-Key-File-") {
-        for line in content.lines() {
-            if let Some(v) = line.strip_prefix("Encryption:") {
-                return Some(v.trim() != "none");
-            }
-        }
-        return Some(false);
-    }
-    None
-}
-
 /// 私钥加载错误映射为可读提示（纯函数，便于单测）。
 fn describe_key_error(
     path: &str,
@@ -195,6 +176,32 @@ fn describe_key_error(
     }
 }
 
+/// 测试连接复用库存凭据前，确认目标与认证方式未发生变化。
+fn validate_reusable_target(
+    conn: &Connection,
+    host: &str,
+    port: u16,
+    username: &str,
+    auth_type: &str,
+    private_key_path: &str,
+) -> Result<(), String> {
+    let stored_port = u16::try_from(conn.port)
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| format!("连接端口无效：{}", conn.port))?;
+    if conn.host != host
+        || stored_port != port
+        || conn.username != username
+        || conn.auth_type != auth_type
+    {
+        return Err("已修改主机、用户名或认证方式，请重新输入密码/口令后再测试".to_string());
+    }
+    if auth_type == "key" && conn.private_key_path != private_key_path {
+        return Err("已修改私钥文件，请重新输入私钥口令后再测试".to_string());
+    }
+    Ok(())
+}
+
 /// 加载私钥文件并生成友好错误信息。
 fn load_private_key(path: &str, passphrase: &str) -> Result<russh::keys::PrivateKey, String> {
     let provided = !passphrase.is_empty();
@@ -206,7 +213,8 @@ fn load_private_key(path: &str, passphrase: &str) -> Result<russh::keys::Private
             let encrypted = matches!(e, russh::keys::Error::KeyIsEncrypted)
                 || std::fs::read_to_string(path)
                     .ok()
-                    .and_then(|c| detect_encrypted_by_header(&c))
+                    .map(Zeroizing::new)
+                    .and_then(|c| detect_encrypted_by_header(c.as_str()))
                     .unwrap_or(false)
                 || (provided
                     && matches!(
@@ -342,7 +350,7 @@ async fn establish(
     }
 
     if auth_type == "key" {
-        // 私钥认证：读取私钥文件（口令同样以加密值存储，先解密）
+        // 私钥认证：读取私钥文件（口令由调用方解密后传入）
         let path = expand_tilde(app, private_key_path.trim());
         if path.is_empty() {
             return Err("未配置私钥文件".to_string());
@@ -350,8 +358,7 @@ async fn establish(
         if !std::path::Path::new(&path).is_file() {
             return Err(format!("私钥文件不存在：{path}"));
         }
-        let passphrase = decrypt_password(key_passphrase)?;
-        let key = load_private_key(&path, &passphrase)?;
+        let key = load_private_key(&path, key_passphrase)?;
         let hash_alg = session
             .best_supported_rsa_hash()
             .await
@@ -371,8 +378,7 @@ async fn establish(
             return Err("私钥未被服务器接受（请确认公钥已加入服务器 authorized_keys）".to_string());
         }
     } else {
-        // 密码认证（前端可能传加密存储值 enc:v1:...，先解密；旧明文直接使用）
-        let password = decrypt_password(password)?;
+        // 密码认证（调用方传入明文密码）
         let auth = tokio::time::timeout(
             Duration::from_secs(10),
             session.authenticate_password(username.to_string(), password),
@@ -395,25 +401,15 @@ async fn establish(
 /// - `ssh`：仅打开 shell 终端
 /// - 其他（`ssh_sftp`）：两者都打开
 ///
-/// 认证方式按 `auth_type` 二选一：`password`（密码）或 `key`（私钥文件）。
-/// 认证成功后会将连接记录到"最近连接"（best-effort，失败不影响连接）。
+/// 认证信息（主机、用户名、认证方式与凭据）全部由后端按连接 id 读取，
+/// 前端不再传递任何凭据。认证成功后记录"最近连接"（best-effort）。
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn ssh_connect(
     app: AppHandle,
     state: State<'_, SshManager>,
+    db: State<'_, Db>,
     conn_id: String,
     connection_id: String,
-    host: String,
-    port: u16,
-    username: String,
-    password: String,
-    auth_type: String,
-    private_key_path: String,
-    key_passphrase: String,
-    name: String,
-    remark: String,
-    session_type: String,
     cols: Option<u32>,
     rows: Option<u32>,
 ) -> Result<(), String> {
@@ -427,32 +423,53 @@ pub async fn ssh_connect(
         }
     }
 
+    let (source, store) = {
+        let storage = db.0.lock().map_err(|e| e.to_string())?;
+        (
+            storage
+                .connection_auth_source(&connection_id)
+                .map_err(|e| e.to_string())?,
+            storage.credential_store_handle(),
+        )
+    };
+    let source = source.ok_or_else(|| "连接不存在或已被删除".to_string())?;
+    let auth = tauri::async_runtime::spawn_blocking(move || {
+        resolve_connection_auth(source, store.as_ref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let conn = &auth.connection;
+    let port = u16::try_from(conn.port)
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| format!("连接端口无效：{}", conn.port))?;
+    let session_type = conn.type_.clone();
+
     let session = establish(
         &app,
         &conn_id,
-        &host,
+        &conn.host,
         port,
-        &username,
-        &password,
-        &auth_type,
-        &private_key_path,
-        &key_passphrase,
+        &conn.username,
+        &auth.password,
+        &conn.auth_type,
+        &conn.private_key_path,
+        &auth.key_passphrase,
     )
     .await?;
 
     // 认证成功，记录最近连接（失败仅忽略，不影响本次连接）
-    if let Some(db) = app.try_state::<Db>() {
-        if let Ok(mut db) = db.0.lock() {
-            let _ = db.record_recent(
-                &connection_id,
-                &name,
-                &session_type,
-                &host,
-                port as i64,
-                &username,
-                &remark,
-            );
-        }
+    if let Ok(mut storage) = db.0.lock() {
+        let _ = storage.record_recent(
+            &connection_id,
+            &conn.name,
+            &session_type,
+            &conn.host,
+            port as i64,
+            &conn.username,
+            &conn.remark,
+        );
     }
 
     let open_shell = session_type != "sftp";
@@ -518,7 +535,9 @@ pub async fn ssh_connect(
 
 /// 测试连接：完成 TCP/握手/认证后立即断开（不打开通道、不记录最近连接）。
 ///
-/// 编辑模式下密码/私钥口令留空时会使用数据库中已保存的值（掩码语义）。
+/// 编辑模式下密码/私钥口令留空时会使用数据库中已保存的值（掩码语义）；
+/// 但仅当目标主机、端口、用户名、认证方式（及私钥路径）与库存记录一致时，
+/// 避免把已保存凭据用于任意主机。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn ssh_test_connection(
@@ -534,24 +553,42 @@ pub async fn ssh_test_connection(
     connection_id: Option<String>,
 ) -> Result<(), String> {
     // 编辑模式：补全未修改的密码/口令（先取库存值并释放锁，再进入网络等待）
-    let mut password = password;
-    let mut key_passphrase = key_passphrase;
+    let mut password = Zeroizing::new(password);
+    let mut key_passphrase = Zeroizing::new(key_passphrase);
     if let Some(id) = connection_id.as_deref() {
-        let need_password = password.is_empty();
+        let need_password = auth_type != "key" && password.is_empty();
         let need_passphrase = auth_type == "key" && key_passphrase.is_empty();
         if need_password || need_passphrase {
-            let (db_password, db_passphrase) = {
+            let (source, store) = {
                 let storage = db.0.lock().map_err(|e| e.to_string())?;
-                storage
-                    .connection_secret(id)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "连接不存在或已被删除".to_string())?
+                (
+                    storage
+                        .connection_auth_source(id)
+                        .map_err(|e| e.to_string())?,
+                    storage.credential_store_handle(),
+                )
             };
+            let source = source.ok_or_else(|| "连接不存在或已被删除".to_string())?;
+            validate_reusable_target(
+                &source.connection,
+                &host,
+                port,
+                &username,
+                &auth_type,
+                &private_key_path,
+            )?;
+
+            let mut auth = tauri::async_runtime::spawn_blocking(move || {
+                resolve_connection_auth(source, store.as_ref())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
             if need_password {
-                password = db_password;
+                *password = std::mem::take(&mut auth.password);
             }
             if need_passphrase {
-                key_passphrase = db_passphrase;
+                *key_passphrase = std::mem::take(&mut auth.key_passphrase);
             }
         }
     }
@@ -564,10 +601,10 @@ pub async fn ssh_test_connection(
         &host,
         port,
         &username,
-        &password,
+        password.as_str(),
         &auth_type,
         &private_key_path,
-        &key_passphrase,
+        key_passphrase.as_str(),
     )
     .await?;
 
@@ -600,6 +637,56 @@ pub fn ssh_confirm_host_key(
 mod tests {
     use super::*;
     use russh::keys::Error;
+
+    fn test_connection(port: i64, auth_type: &str, key_path: &str) -> Connection {
+        Connection {
+            id: "c1".into(),
+            name: "测试".into(),
+            type_: "ssh".into(),
+            host: "10.0.0.1".into(),
+            port,
+            username: "root".into(),
+            remark: String::new(),
+            group_id: "g1".into(),
+            auth_type: auth_type.into(),
+            private_key_path: key_path.into(),
+            has_password: true,
+            has_key_passphrase: true,
+        }
+    }
+
+    #[test]
+    fn reusable_target_requires_same_destination() {
+        let conn = test_connection(22, "password", "");
+        assert!(validate_reusable_target(&conn, "10.0.0.1", 22, "root", "password", "").is_ok());
+        assert!(
+            validate_reusable_target(&conn, "10.0.0.2", 22, "root", "password", "")
+                .unwrap_err()
+                .contains("重新输入")
+        );
+        assert!(validate_reusable_target(&conn, "10.0.0.1", 22, "admin", "password", "").is_err());
+        assert!(validate_reusable_target(&conn, "10.0.0.1", 22, "root", "key", "").is_err());
+    }
+
+    #[test]
+    fn reusable_target_checks_port_and_key_path() {
+        let bad_port = test_connection(0, "password", "");
+        assert!(
+            validate_reusable_target(&bad_port, "10.0.0.1", 22, "root", "password", "")
+                .unwrap_err()
+                .contains("端口")
+        );
+
+        let key_conn = test_connection(22, "key", "/keys/a");
+        assert!(
+            validate_reusable_target(&key_conn, "10.0.0.1", 22, "root", "key", "/keys/a").is_ok()
+        );
+        assert!(
+            validate_reusable_target(&key_conn, "10.0.0.1", 22, "root", "key", "/keys/b")
+                .unwrap_err()
+                .contains("私钥文件")
+        );
+    }
 
     #[test]
     fn describe_encrypted_key_without_passphrase() {
