@@ -16,6 +16,12 @@ export default defineConfig(async () => ({
     },
   },
 
+  build: {
+    // xterm 6 的函数内 const enum 在 esbuild 向 ES2020 降级 `||=` 时会丢失 let 声明，
+    // vim 通过 DECRQM 查询终端模式时抛 ReferenceError；目标提到 ES2021 可绕过该降级路径。
+    target: "es2021",
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors
