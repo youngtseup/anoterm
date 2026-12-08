@@ -13,7 +13,8 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 
-use crate::ssh::SshManager;
+use crate::operation_log::{OperationLogDraft, OperationLogger};
+use crate::ssh::{session_info, SshManager};
 
 /// 目录项（列表返回给前端，字段为 camelCase）。
 #[derive(Clone, Serialize)]
@@ -35,6 +36,13 @@ fn get_sftp(state: &State<'_, SshManager>, conn_id: &str) -> Result<Arc<SftpSess
     c.sftp
         .clone()
         .ok_or_else(|| "SFTP 未初始化，请使用 SSH&SFTP 或 SFTP 类型连接".to_string())
+}
+
+/// 会话在日志中的展示目标。
+fn session_label(state: &State<'_, SshManager>, conn_id: &str) -> String {
+    session_info(state.inner(), conn_id)
+        .map(|info| info.label())
+        .unwrap_or_else(|| conn_id.to_string())
 }
 
 /// 列出目录内容（目录排前，按名称不区分大小写排序）。
@@ -97,39 +105,111 @@ pub async fn sftp_canonicalize(
 #[tauri::command]
 pub async fn sftp_mkdir(
     state: State<'_, SshManager>,
+    logger: State<'_, OperationLogger>,
     conn_id: String,
     path: String,
 ) -> Result<(), String> {
-    let sftp = get_sftp(&state, &conn_id)?;
-    sftp.create_dir(path.as_str())
+    let target = session_label(&state, &conn_id);
+    let detail = format!("新建目录：{path}");
+    let sftp = match get_sftp(&state, &conn_id) {
+        Ok(sftp) => sftp,
+        Err(error) => {
+            logger.log(
+                OperationLogDraft::error("sftp", "sftp_mkdir")
+                    .with_target(target)
+                    .with_detail(detail)
+                    .with_error(&error),
+            );
+            return Err(error);
+        }
+    };
+    let result = sftp
+        .create_dir(path.as_str())
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    match &result {
+        Ok(()) => logger.log(
+            OperationLogDraft::info("sftp", "sftp_mkdir")
+                .with_target(target)
+                .with_detail(detail),
+        ),
+        Err(error) => logger.log(
+            OperationLogDraft::error("sftp", "sftp_mkdir")
+                .with_target(target)
+                .with_detail(detail)
+                .with_error(error),
+        ),
+    }
+    result
 }
 
 /// 重命名/移动远端文件或目录。
 #[tauri::command]
 pub async fn sftp_rename(
     state: State<'_, SshManager>,
+    logger: State<'_, OperationLogger>,
     conn_id: String,
     old_path: String,
     new_path: String,
 ) -> Result<(), String> {
-    let sftp = get_sftp(&state, &conn_id)?;
-    sftp.rename(old_path.as_str(), new_path.as_str())
+    let target = session_label(&state, &conn_id);
+    let detail = format!("重命名：{old_path} → {new_path}");
+    let sftp = match get_sftp(&state, &conn_id) {
+        Ok(sftp) => sftp,
+        Err(error) => {
+            logger.log(
+                OperationLogDraft::error("sftp", "sftp_rename")
+                    .with_target(target)
+                    .with_detail(detail)
+                    .with_error(&error),
+            );
+            return Err(error);
+        }
+    };
+    let result = sftp
+        .rename(old_path.as_str(), new_path.as_str())
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    match &result {
+        Ok(()) => logger.log(
+            OperationLogDraft::info("sftp", "sftp_rename")
+                .with_target(target)
+                .with_detail(detail),
+        ),
+        Err(error) => logger.log(
+            OperationLogDraft::error("sftp", "sftp_rename")
+                .with_target(target)
+                .with_detail(detail)
+                .with_error(error),
+        ),
+    }
+    result
 }
 
 /// 删除远端文件或目录（按 `is_dir` 选择删除方式）。
 #[tauri::command]
 pub async fn sftp_remove(
     state: State<'_, SshManager>,
+    logger: State<'_, OperationLogger>,
     conn_id: String,
     path: String,
     is_dir: bool,
 ) -> Result<(), String> {
-    let sftp = get_sftp(&state, &conn_id)?;
-    if is_dir {
+    let target = session_label(&state, &conn_id);
+    let detail = format!("删除{}：{path}", if is_dir { "目录" } else { "文件" });
+    let sftp = match get_sftp(&state, &conn_id) {
+        Ok(sftp) => sftp,
+        Err(error) => {
+            logger.log(
+                OperationLogDraft::error("sftp", "sftp_remove")
+                    .with_target(target)
+                    .with_detail(detail)
+                    .with_error(&error),
+            );
+            return Err(error);
+        }
+    };
+    let result = if is_dir {
         sftp.remove_dir(path.as_str())
             .await
             .map_err(|e| e.to_string())
@@ -137,7 +217,21 @@ pub async fn sftp_remove(
         sftp.remove_file(path.as_str())
             .await
             .map_err(|e| e.to_string())
+    };
+    match &result {
+        Ok(()) => logger.log(
+            OperationLogDraft::info("sftp", "sftp_remove")
+                .with_target(target)
+                .with_detail(detail),
+        ),
+        Err(error) => logger.log(
+            OperationLogDraft::error("sftp", "sftp_remove")
+                .with_target(target)
+                .with_detail(detail)
+                .with_error(error),
+        ),
     }
+    result
 }
 
 /// 拼接远端路径（处理根目录与尾部斜杠）。
@@ -852,15 +946,19 @@ async fn download_items(
 
 /// 批量上传：本地 → 远端，带进度事件与取消。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn sftp_upload_items(
     app: AppHandle,
     transfers: State<'_, Transfers>,
     state: State<'_, SshManager>,
+    logger: State<'_, OperationLogger>,
     transfer_id: String,
     conn_id: String,
     items: Vec<TransferItem>,
     conflict_policy: Option<ConflictChoice>,
 ) -> Result<TransferOutcome, String> {
+    let started = Instant::now();
+    let target = session_label(&state, &conn_id);
     let sftp = get_sftp(&state, &conn_id)?;
     let cancel = register_transfer(transfers.inner(), &transfer_id)?;
     let sources: Vec<String> = items.iter().map(|i| i.source.clone()).collect();
@@ -886,25 +984,59 @@ pub async fn sftp_upload_items(
     if result.is_ok() {
         ctx.emit();
     }
+    let transferred = ctx.transferred;
     finish_transfer(transfers.inner(), &transfer_id);
+    let item_count = items.len();
     match result {
-        Ok(()) => Ok(TransferOutcome::Done),
-        Err(Stop::Cancelled) => Ok(TransferOutcome::Cancelled),
-        Err(Stop::Error(e)) => Err(e),
+        Ok(()) => {
+            logger.log(
+                OperationLogDraft::info("sftp", "sftp_upload")
+                    .with_target(target)
+                    .with_detail(format!("上传 {item_count} 个项目，共 {transferred} 字节"))
+                    .with_duration(started.elapsed()),
+            );
+            Ok(TransferOutcome::Done)
+        }
+        Err(Stop::Cancelled) => {
+            logger.log(
+                OperationLogDraft::warn("sftp", "sftp_upload")
+                    .with_target(target)
+                    .with_result("cancelled")
+                    .with_detail(format!(
+                        "上传已取消：{item_count} 个项目，已传输 {transferred} 字节"
+                    ))
+                    .with_duration(started.elapsed()),
+            );
+            Ok(TransferOutcome::Cancelled)
+        }
+        Err(Stop::Error(error)) => {
+            logger.log(
+                OperationLogDraft::error("sftp", "sftp_upload")
+                    .with_target(target)
+                    .with_detail(format!("上传 {item_count} 个项目失败"))
+                    .with_error(&error)
+                    .with_duration(started.elapsed()),
+            );
+            Err(error)
+        }
     }
 }
 
 /// 批量下载：远端 → 本地，带进度事件与取消。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn sftp_download_items(
     app: AppHandle,
     transfers: State<'_, Transfers>,
     state: State<'_, SshManager>,
+    logger: State<'_, OperationLogger>,
     transfer_id: String,
     conn_id: String,
     items: Vec<TransferItem>,
     conflict_policy: Option<ConflictChoice>,
 ) -> Result<TransferOutcome, String> {
+    let started = Instant::now();
+    let target = session_label(&state, &conn_id);
     let sftp = get_sftp(&state, &conn_id)?;
     let cancel = register_transfer(transfers.inner(), &transfer_id)?;
     let total = remote_total_size(&sftp, &items, &cancel).await;
@@ -921,11 +1053,41 @@ pub async fn sftp_download_items(
     if result.is_ok() {
         ctx.emit();
     }
+    let transferred = ctx.transferred;
     finish_transfer(transfers.inner(), &transfer_id);
+    let item_count = items.len();
     match result {
-        Ok(()) => Ok(TransferOutcome::Done),
-        Err(Stop::Cancelled) => Ok(TransferOutcome::Cancelled),
-        Err(Stop::Error(e)) => Err(e),
+        Ok(()) => {
+            logger.log(
+                OperationLogDraft::info("sftp", "sftp_download")
+                    .with_target(target)
+                    .with_detail(format!("下载 {item_count} 个项目，共 {transferred} 字节"))
+                    .with_duration(started.elapsed()),
+            );
+            Ok(TransferOutcome::Done)
+        }
+        Err(Stop::Cancelled) => {
+            logger.log(
+                OperationLogDraft::warn("sftp", "sftp_download")
+                    .with_target(target)
+                    .with_result("cancelled")
+                    .with_detail(format!(
+                        "下载已取消：{item_count} 个项目，已传输 {transferred} 字节"
+                    ))
+                    .with_duration(started.elapsed()),
+            );
+            Ok(TransferOutcome::Cancelled)
+        }
+        Err(Stop::Error(error)) => {
+            logger.log(
+                OperationLogDraft::error("sftp", "sftp_download")
+                    .with_target(target)
+                    .with_detail(format!("下载 {item_count} 个项目失败"))
+                    .with_error(&error)
+                    .with_duration(started.elapsed()),
+            );
+            Err(error)
+        }
     }
 }
 
@@ -933,12 +1095,15 @@ pub async fn sftp_download_items(
 #[tauri::command]
 pub fn sftp_cancel_transfer(
     transfers: State<'_, Transfers>,
+    logger: State<'_, OperationLogger>,
     transfer_id: String,
 ) -> Result<(), String> {
     let registry = transfers.inner();
+    let mut requested = false;
     if let Ok(map) = registry.flags.lock() {
         if let Some(flag) = map.get(&transfer_id) {
             flag.store(true, Ordering::Relaxed);
+            requested = true;
         }
     }
     // 若正在等待冲突决策，立即唤醒并中止
@@ -949,6 +1114,14 @@ pub fn sftp_cancel_transfer(
                 apply_all: false,
             });
         }
+    }
+    if requested {
+        logger.log(
+            OperationLogDraft::warn("sftp", "sftp_cancel_transfer")
+                .with_target(&transfer_id)
+                .with_result("cancelled")
+                .with_detail("请求取消传输"),
+        );
     }
     Ok(())
 }

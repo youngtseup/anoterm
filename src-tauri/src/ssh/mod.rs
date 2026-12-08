@@ -41,6 +41,36 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::ssh::shell::ChannelWrite;
 
+/// 会话的连接元数据快照（用于操作日志，不含凭据）。
+#[derive(Clone)]
+pub(crate) struct SessionInfo {
+    pub(crate) name: String,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) username: String,
+    pub(crate) session_type: String,
+}
+
+impl SessionInfo {
+    /// 日志展示目标：`名称 (用户名@主机:端口)`。
+    pub(crate) fn label(&self) -> String {
+        format!(
+            "{} ({}@{}:{})",
+            self.name, self.username, self.host, self.port
+        )
+    }
+}
+
+/// 读取会话的连接元数据；会话不存在时返回 None。
+pub(crate) fn session_info(state: &SshManager, conn_id: &str) -> Option<SessionInfo> {
+    state
+        .0
+        .lock()
+        .ok()?
+        .get(conn_id)
+        .map(|connection| connection.info.clone())
+}
+
 /// 单个 SSH 会话的终端通道句柄。
 ///
 /// - `write`：终端写入端（发送按键输入、调整窗口大小）
@@ -54,6 +84,7 @@ pub(crate) struct SshHandle {
 pub(crate) struct ConnState {
     pub(crate) shell: Option<SshHandle>,
     pub(crate) sftp: Option<Arc<SftpSession>>,
+    pub(crate) info: SessionInfo,
 }
 
 /// 全局会话管理器：以 `conn_id`（前端 tabId）为键维护所有活跃会话。

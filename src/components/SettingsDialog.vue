@@ -61,13 +61,14 @@
  */
 import { computed, markRaw, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import { Info, Palette, ShieldCheck } from "@lucide/vue";
+import { Info, Palette, ScrollText, ShieldCheck } from "@lucide/vue";
 import { notifyError } from "../api";
 import { useTheme } from "../composables/useTheme";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import AppearanceSettings from "./settings/AppearanceSettings.vue";
 import AboutSettings from "./settings/AboutSettings.vue";
+import LogsSettings from "./settings/LogsSettings.vue";
 import SecuritySettings from "./settings/SecuritySettings.vue";
 
 const sections = [
@@ -82,6 +83,12 @@ const sections = [
     label: "安全",
     icon: markRaw(ShieldCheck),
     component: markRaw(SecuritySettings),
+  },
+  {
+    id: "logs",
+    label: "操作日志",
+    icon: markRaw(ScrollText),
+    component: markRaw(LogsSettings),
   },
   {
     id: "about",

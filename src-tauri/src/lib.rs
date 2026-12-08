@@ -10,6 +10,8 @@ mod crypto;
 mod db_commands;
 mod key_store;
 mod local_fs;
+mod log_commands;
+mod operation_log;
 mod ssh;
 mod storage;
 
@@ -21,6 +23,8 @@ use db_commands::{
     reorder_tree, set_setting, update_connection,
 };
 use local_fs::{local_drives, local_home, local_list, local_mkdir, local_remove, local_rename};
+use log_commands::{clear_operation_logs, export_operation_logs, list_operation_logs};
+use operation_log::{OperationLogDraft, OperationLogger};
 use ssh::connect::{ssh_confirm_host_key, ssh_connect, ssh_test_connection};
 use ssh::discover::ssh_discover_keys;
 use ssh::sftp::{
@@ -59,11 +63,29 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_os::init())
         .setup(|app| {
-            // 初始化数据库存储与会话管理器，注册为全局状态
+            // 初始化操作日志（先于数据库，保证启动失败也能留下记录）
             let data_dir = app.path().app_data_dir()?;
+            app.manage(OperationLogger::new(data_dir.join("logs")));
+            app.state::<OperationLogger>().log(
+                OperationLogDraft::info("app", "app_start")
+                    .with_target("Anoterm")
+                    .with_detail(format!(
+                        "版本 {} · {} {}",
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    )),
+            );
+
+            // 初始化数据库存储与会话管理器，注册为全局状态
             let storage = match Storage::open(&data_dir) {
                 Ok(storage) => storage,
                 Err(e) => {
+                    app.state::<OperationLogger>().log(
+                        OperationLogDraft::error("app", "db_open")
+                            .with_target(data_dir.display().to_string())
+                            .with_error(&e),
+                    );
                     app.dialog()
                         .message(format!(
                             "无法打开数据库或系统凭据库。\n\n{e}\n\n请解锁系统凭据库后重试。"
@@ -123,6 +145,10 @@ pub fn run() {
             clear_recent,
             get_setting,
             set_setting,
+            // 操作日志命令
+            list_operation_logs,
+            export_operation_logs,
+            clear_operation_logs,
             // SSH 命令
             ssh_connect,
             ssh_test_connection,

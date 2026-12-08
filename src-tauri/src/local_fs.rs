@@ -3,8 +3,9 @@
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use tauri::Manager;
+use tauri::{Manager, State};
 
+use crate::operation_log::{OperationLogDraft, OperationLogger};
 use crate::ssh::sftp::SftpEntry;
 
 /// 用户主目录（本地栏初始路径）。
@@ -99,24 +100,64 @@ fn unix_mode(_md: &Option<std::fs::Metadata>) -> Option<u32> {
 
 /// 创建本地目录。
 #[tauri::command]
-pub async fn local_mkdir(path: String) -> Result<(), String> {
-    tokio::fs::create_dir(&path)
+pub async fn local_mkdir(logger: State<'_, OperationLogger>, path: String) -> Result<(), String> {
+    let detail = format!("新建本地目录：{path}");
+    let result = tokio::fs::create_dir(&path)
         .await
-        .map_err(|e| format!("创建目录失败: {e}"))
+        .map_err(|e| format!("创建目录失败: {e}"));
+    match &result {
+        Ok(()) => logger.log(
+            OperationLogDraft::info("local_file", "local_mkdir")
+                .with_target(&path)
+                .with_detail(detail),
+        ),
+        Err(error) => logger.log(
+            OperationLogDraft::error("local_file", "local_mkdir")
+                .with_target(&path)
+                .with_detail(detail)
+                .with_error(error),
+        ),
+    }
+    result
 }
 
 /// 重命名/移动本地文件或目录。
 #[tauri::command]
-pub async fn local_rename(old_path: String, new_path: String) -> Result<(), String> {
-    tokio::fs::rename(&old_path, &new_path)
+pub async fn local_rename(
+    logger: State<'_, OperationLogger>,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    let detail = format!("重命名：{old_path} → {new_path}");
+    let result = tokio::fs::rename(&old_path, &new_path)
         .await
-        .map_err(|e| format!("重命名失败: {e}"))
+        .map_err(|e| format!("重命名失败: {e}"));
+    match &result {
+        Ok(()) => logger.log(
+            OperationLogDraft::info("local_file", "local_rename")
+                .with_target(&old_path)
+                .with_detail(detail),
+        ),
+        Err(error) => logger.log(
+            OperationLogDraft::error("local_file", "local_rename")
+                .with_target(&old_path)
+                .with_detail(detail)
+                .with_error(error),
+        ),
+    }
+    result
 }
 
 /// 删除本地文件或目录（目录递归删除）。
 #[tauri::command]
-pub async fn local_remove(path: String, is_dir: bool) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+pub async fn local_remove(
+    logger: State<'_, OperationLogger>,
+    path: String,
+    is_dir: bool,
+) -> Result<(), String> {
+    let target = path.clone();
+    let detail = format!("删除本地{}：{path}", if is_dir { "目录" } else { "文件" });
+    let result = tokio::task::spawn_blocking(move || {
         let p = Path::new(&path);
         if is_dir {
             std::fs::remove_dir_all(p).map_err(|e| format!("删除目录失败: {e}"))
@@ -125,5 +166,19 @@ pub async fn local_remove(path: String, is_dir: bool) -> Result<(), String> {
         }
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    match &result {
+        Ok(()) => logger.log(
+            OperationLogDraft::info("local_file", "local_remove")
+                .with_target(target)
+                .with_detail(detail),
+        ),
+        Err(error) => logger.log(
+            OperationLogDraft::error("local_file", "local_remove")
+                .with_target(target)
+                .with_detail(detail)
+                .with_error(error),
+        ),
+    }
+    result
 }

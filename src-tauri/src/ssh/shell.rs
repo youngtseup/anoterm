@@ -9,8 +9,9 @@ use base64::Engine as _;
 use russh::client::Msg;
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::operation_log::{OperationLogDraft, OperationLogger};
 use crate::ssh::SshManager;
 
 /// 终端通道的写入端类型别名。
@@ -57,6 +58,7 @@ pub(crate) async fn pump(
     }
 
     // 通道结束后清理会话（仅当该会话仍指向此通道时）
+    let mut closed_info = None;
     if let Ok(mut map) = manager.0.lock() {
         if let Some(c) = map.get(&conn_id) {
             if c.shell
@@ -64,8 +66,18 @@ pub(crate) async fn pump(
                 .map(|s| Arc::ptr_eq(&s.write, &write))
                 .unwrap_or(false)
             {
+                closed_info = Some(c.info.clone());
                 map.remove(&conn_id);
             }
+        }
+    }
+    if let Some(info) = closed_info {
+        if let Some(logger) = app.try_state::<OperationLogger>() {
+            logger.log(
+                OperationLogDraft::info("connection", "session_closed")
+                    .with_target(info.label())
+                    .with_detail("远端关闭了终端通道"),
+            );
         }
     }
 
@@ -116,11 +128,26 @@ pub async fn ssh_resize(
 
 /// 断开会话：移除状态并中止数据泵任务。
 #[tauri::command]
-pub async fn ssh_disconnect(state: State<'_, SshManager>, conn_id: String) -> Result<(), String> {
-    let removed = { state.0.lock().map_err(|e| e.to_string())?.remove(&conn_id) };
+pub async fn ssh_disconnect(
+    state: State<'_, SshManager>,
+    logger: State<'_, OperationLogger>,
+    conn_id: String,
+) -> Result<(), String> {
+    let (removed, info) = {
+        let mut map = state.0.lock().map_err(|e| e.to_string())?;
+        let info = map.get(&conn_id).map(|connection| connection.info.clone());
+        (map.remove(&conn_id), info)
+    };
     if let Some(c) = removed {
         if let Some(shell) = c.shell {
             shell.task.abort();
+        }
+        if let Some(info) = info {
+            logger.log(
+                OperationLogDraft::info("connection", "disconnect")
+                    .with_target(info.label())
+                    .with_detail("断开会话"),
+            );
         }
     }
     Ok(())

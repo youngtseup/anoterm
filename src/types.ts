@@ -186,3 +186,38 @@ export interface UpdateStatusPayload {
   /** 下载进度 0-100（总大小未知时为 null） */
   progress: number | null;
 }
+
+/** 操作日志级别 */
+export type OperationLogLevel = "info" | "warn" | "error";
+
+/** 操作日志结果 */
+export type OperationLogResult = "success" | "failure" | "cancelled";
+
+/** 一条操作日志（与后端 OperationLogItem 对应） */
+export interface OperationLogItem {
+  /** Unix 毫秒时间戳 */
+  ts: number;
+  level: OperationLogLevel;
+  category: string;
+  action: string;
+  target: string;
+  detail: string;
+  result: OperationLogResult;
+  error: string;
+  durationMs: number | null;
+}
+
+/** 操作日志筛选条件；空字符串表示不过滤 */
+export interface OperationLogFilter {
+  keyword: string;
+  level: string;
+  category: string;
+  since?: number | null;
+  until?: number | null;
+}
+
+/** 操作日志分页结果 */
+export interface OperationLogPage {
+  items: OperationLogItem[];
+  total: number;
+}

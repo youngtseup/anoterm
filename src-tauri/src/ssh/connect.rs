@@ -1,7 +1,7 @@
 //! SSH 连接建立：认证、按会话类型打开 shell / SFTP 通道并登记会话。
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use russh::client;
 use russh::keys::{
@@ -13,10 +13,19 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::operation_log::{OperationLogDraft, OperationLogger};
 use crate::ssh::detect_encrypted_by_header;
 use crate::ssh::shell::pump;
-use crate::ssh::{ConnState, HostKeyState, SshHandle, SshManager};
+use crate::ssh::{ConnState, HostKeyState, SessionInfo, SshHandle, SshManager};
 use crate::storage::{resolve_connection_auth, Connection, Db};
+
+fn session_type_label(session_type: &str) -> &'static str {
+    match session_type {
+        "ssh" => "SSH",
+        "sftp" => "SFTP",
+        _ => "SSH & SFTP",
+    }
+}
 
 /// 主机密钥确认事件负载（首次连接 / 指纹变更）。
 #[derive(Clone, Serialize)]
@@ -113,7 +122,7 @@ impl client::Handler for SshHandler {
                 fingerprint: fingerprint.clone(),
                 public_key: public_key.clone(),
                 changed,
-                old_fingerprint,
+                old_fingerprint: old_fingerprint.clone(),
             },
         );
 
@@ -123,6 +132,7 @@ impl client::Handler for SshHandler {
             map.remove(&self.conn_id);
         }
 
+        let target = format!("{}:{} ({key_type})", self.host, self.port);
         match decision {
             Ok(Ok(true)) => {
                 // 用户接受：保存/更新主机公钥（best-effort）
@@ -135,14 +145,55 @@ impl client::Handler for SshHandler {
                         &fingerprint,
                     );
                 }
+                if let Some(logger) = self.app.try_state::<OperationLogger>() {
+                    let detail = if changed {
+                        format!("已信任变更后的主机密钥，新指纹：{fingerprint}")
+                    } else {
+                        format!("首次信任主机密钥，指纹：{fingerprint}")
+                    };
+                    let draft = if changed {
+                        OperationLogDraft::warn("security", "trust_host_key")
+                    } else {
+                        OperationLogDraft::info("security", "trust_host_key")
+                    };
+                    logger.log(draft.with_target(&target).with_detail(detail));
+                }
                 Ok(true)
             }
             Ok(Ok(false)) => {
-                self.set_rejection("已取消主机密钥确认，连接已终止");
+                let reason = "已取消主机密钥确认，连接已终止";
+                self.set_rejection(reason);
+                if let Some(logger) = self.app.try_state::<OperationLogger>() {
+                    logger.log(
+                        OperationLogDraft::warn("security", "reject_host_key")
+                            .with_target(&target)
+                            .with_result("cancelled")
+                            .with_detail(if changed {
+                                "拒绝变更后的主机密钥"
+                            } else {
+                                "拒绝新的主机密钥"
+                            })
+                            .with_error(reason),
+                    );
+                }
                 Ok(false)
             }
             _ => {
-                self.set_rejection("主机密钥确认超时，连接已终止");
+                let reason = "主机密钥确认超时，连接已终止";
+                self.set_rejection(reason);
+                if let Some(logger) = self.app.try_state::<OperationLogger>() {
+                    logger.log(
+                        OperationLogDraft::warn("security", "reject_host_key")
+                            .with_target(&target)
+                            .with_result("cancelled")
+                            .with_detail(if changed {
+                                "主机密钥确认超时"
+                            } else {
+                                "新主机密钥确认超时"
+                            })
+                            .with_error(reason),
+                    );
+                }
                 Ok(false)
             }
         }
@@ -394,6 +445,62 @@ async fn establish(
     Ok(session)
 }
 
+/// 建立 SSH 会话并记录操作日志。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ssh_connect(
+    app: AppHandle,
+    state: State<'_, SshManager>,
+    db: State<'_, Db>,
+    logger: State<'_, OperationLogger>,
+    conn_id: String,
+    connection_id: String,
+    cols: Option<u32>,
+    rows: Option<u32>,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let mut info = None;
+    let result = open_ssh_session(
+        &app,
+        state.inner(),
+        db.inner(),
+        &conn_id,
+        &connection_id,
+        cols,
+        rows,
+        &mut info,
+    )
+    .await;
+    let target = info
+        .as_ref()
+        .map(SessionInfo::label)
+        .unwrap_or_else(|| connection_id.clone());
+    match &result {
+        Ok(()) => {
+            let detail = info
+                .as_ref()
+                .map(|info| format!("{} 会话已建立", session_type_label(&info.session_type)))
+                .unwrap_or_else(|| "SSH 会话已建立".to_string());
+            logger.log(
+                OperationLogDraft::info("connection", "connect")
+                    .with_target(target)
+                    .with_detail(detail)
+                    .with_duration(started.elapsed()),
+            );
+        }
+        Err(error) => {
+            logger.log(
+                OperationLogDraft::error("connection", "connect")
+                    .with_target(target)
+                    .with_detail("建立 SSH 会话")
+                    .with_error(error)
+                    .with_duration(started.elapsed()),
+            );
+        }
+    }
+    result
+}
+
 /// 建立 SSH 会话。
 ///
 /// 按 `session_type` 打开对应通道：
@@ -403,20 +510,21 @@ async fn establish(
 ///
 /// 认证信息（主机、用户名、认证方式与凭据）全部由后端按连接 id 读取，
 /// 前端不再传递任何凭据。认证成功后记录"最近连接"（best-effort）。
-#[tauri::command]
-pub async fn ssh_connect(
-    app: AppHandle,
-    state: State<'_, SshManager>,
-    db: State<'_, Db>,
-    conn_id: String,
-    connection_id: String,
+#[allow(clippy::too_many_arguments)]
+async fn open_ssh_session(
+    app: &AppHandle,
+    manager: &SshManager,
+    db: &Db,
+    conn_id: &str,
+    connection_id: &str,
     cols: Option<u32>,
     rows: Option<u32>,
+    info_out: &mut Option<SessionInfo>,
 ) -> Result<(), String> {
     // 若该 tab 已存在会话（重连），先中止旧的数据泵任务
     {
-        let mut map = state.0.lock().map_err(|e| e.to_string())?;
-        if let Some(old) = map.remove(&conn_id) {
+        let mut map = manager.0.lock().map_err(|e| e.to_string())?;
+        if let Some(old) = map.remove(conn_id) {
             if let Some(shell) = old.shell {
                 shell.task.abort();
             }
@@ -427,7 +535,7 @@ pub async fn ssh_connect(
         let storage = db.0.lock().map_err(|e| e.to_string())?;
         (
             storage
-                .connection_auth_source(&connection_id)
+                .connection_auth_source(connection_id)
                 .map_err(|e| e.to_string())?,
             storage.credential_store_handle(),
         )
@@ -445,10 +553,18 @@ pub async fn ssh_connect(
         .filter(|value| *value > 0)
         .ok_or_else(|| format!("连接端口无效：{}", conn.port))?;
     let session_type = conn.type_.clone();
+    let info = SessionInfo {
+        name: conn.name.clone(),
+        host: conn.host.clone(),
+        port,
+        username: conn.username.clone(),
+        session_type: session_type.clone(),
+    };
+    *info_out = Some(info.clone());
 
     let session = establish(
-        &app,
-        &conn_id,
+        app,
+        conn_id,
         &conn.host,
         port,
         &conn.username,
@@ -462,7 +578,7 @@ pub async fn ssh_connect(
     // 认证成功，记录最近连接（失败仅忽略，不影响本次连接）
     if let Ok(mut storage) = db.0.lock() {
         let _ = storage.record_recent(
-            &connection_id,
+            connection_id,
             &conn.name,
             &session_type,
             &conn.host,
@@ -478,6 +594,7 @@ pub async fn ssh_connect(
     let mut state_out = ConnState {
         shell: None,
         sftp: None,
+        info,
     };
 
     // 打开 shell 终端通道并启动输出泵
@@ -503,8 +620,8 @@ pub async fn ssh_connect(
         let write = Arc::new(tokio::sync::Mutex::new(write));
         let task = tauri::async_runtime::spawn(pump(
             app.clone(),
-            SshManager(state.0.clone()),
-            conn_id.clone(),
+            SshManager(manager.0.clone()),
+            conn_id.to_string(),
             read,
             write.clone(),
         ));
@@ -528,21 +645,18 @@ pub async fn ssh_connect(
     }
 
     // 登记会话
-    let mut map = state.0.lock().map_err(|e| e.to_string())?;
-    map.insert(conn_id, state_out);
+    let mut map = manager.0.lock().map_err(|e| e.to_string())?;
+    map.insert(conn_id.to_string(), state_out);
     Ok(())
 }
 
-/// 测试连接：完成 TCP/握手/认证后立即断开（不打开通道、不记录最近连接）。
-///
-/// 编辑模式下密码/私钥口令留空时会使用数据库中已保存的值（掩码语义）；
-/// 但仅当目标主机、端口、用户名、认证方式（及私钥路径）与库存记录一致时，
-/// 避免把已保存凭据用于任意主机。
+/// 测试连接并记录操作日志。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn ssh_test_connection(
     app: AppHandle,
     db: State<'_, Db>,
+    logger: State<'_, OperationLogger>,
     host: String,
     port: u16,
     username: String,
@@ -552,10 +666,63 @@ pub async fn ssh_test_connection(
     key_passphrase: String,
     connection_id: Option<String>,
 ) -> Result<(), String> {
+    let started = Instant::now();
+    let target = format!("{username}@{host}:{port}");
+    let password = Zeroizing::new(password);
+    let key_passphrase = Zeroizing::new(key_passphrase);
+    let result = test_connection_inner(
+        &app,
+        db.inner(),
+        &host,
+        port,
+        &username,
+        password.as_str(),
+        &auth_type,
+        &private_key_path,
+        key_passphrase.as_str(),
+        connection_id.as_deref(),
+    )
+    .await;
+    match &result {
+        Ok(()) => logger.log(
+            OperationLogDraft::info("connection", "test_connection")
+                .with_target(target)
+                .with_detail("测试连接通过")
+                .with_duration(started.elapsed()),
+        ),
+        Err(error) => logger.log(
+            OperationLogDraft::error("connection", "test_connection")
+                .with_target(target)
+                .with_detail("测试 SSH 连接")
+                .with_error(error)
+                .with_duration(started.elapsed()),
+        ),
+    }
+    result
+}
+
+/// 测试连接：完成 TCP/握手/认证后立即断开（不打开通道、不记录最近连接）。
+///
+/// 编辑模式下密码/私钥口令留空时会使用数据库中已保存的值（掩码语义）；
+/// 但仅当目标主机、端口、用户名、认证方式（及私钥路径）与库存记录一致时，
+/// 避免把已保存凭据用于任意主机。
+#[allow(clippy::too_many_arguments)]
+async fn test_connection_inner(
+    app: &AppHandle,
+    db: &Db,
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    auth_type: &str,
+    private_key_path: &str,
+    key_passphrase: &str,
+    connection_id: Option<&str>,
+) -> Result<(), String> {
     // 编辑模式：补全未修改的密码/口令（先取库存值并释放锁，再进入网络等待）
-    let mut password = Zeroizing::new(password);
-    let mut key_passphrase = Zeroizing::new(key_passphrase);
-    if let Some(id) = connection_id.as_deref() {
+    let mut password = Zeroizing::new(password.to_string());
+    let mut key_passphrase = Zeroizing::new(key_passphrase.to_string());
+    if let Some(id) = connection_id {
         let need_password = auth_type != "key" && password.is_empty();
         let need_passphrase = auth_type == "key" && key_passphrase.is_empty();
         if need_password || need_passphrase {
@@ -571,11 +738,11 @@ pub async fn ssh_test_connection(
             let source = source.ok_or_else(|| "连接不存在或已被删除".to_string())?;
             validate_reusable_target(
                 &source.connection,
-                &host,
+                host,
                 port,
-                &username,
-                &auth_type,
-                &private_key_path,
+                username,
+                auth_type,
+                private_key_path,
             )?;
 
             let mut auth = tauri::async_runtime::spawn_blocking(move || {
@@ -596,14 +763,14 @@ pub async fn ssh_test_connection(
     // 测试连接同样需要主机密钥确认；用临时 id 关联前端弹窗
     let confirm_id = format!("test-{}", Uuid::new_v4());
     let session = establish(
-        &app,
+        app,
         &confirm_id,
-        &host,
+        host,
         port,
-        &username,
+        username,
         password.as_str(),
-        &auth_type,
-        &private_key_path,
+        auth_type,
+        private_key_path,
         key_passphrase.as_str(),
     )
     .await?;

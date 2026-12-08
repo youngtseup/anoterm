@@ -446,6 +446,30 @@ impl Storage {
         Ok(out)
     }
 
+    /// 读取分组名称（用于操作日志，不含连接数据）。
+    pub fn group_name(&self, id: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT name FROM groups WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    /// 读取单条连接记录（不含凭据），用于操作日志。
+    pub fn get_connection(&self, id: &str) -> rusqlite::Result<Option<Connection>> {
+        self.conn
+            .query_row(
+                "SELECT id, name, type, host, port, username, remark, group_id,
+                        auth_type, private_key_path, password <> '', key_passphrase <> ''
+                 FROM connections WHERE id = ?1",
+                params![id],
+                connection_from_row,
+            )
+            .optional()
+    }
+
     /// 新建分组并返回
     pub fn create_group(&mut self, name: &str) -> rusqlite::Result<Group> {
         let id = Uuid::new_v4().to_string();

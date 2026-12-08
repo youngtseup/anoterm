@@ -31,6 +31,7 @@ Anoterm 是一款基于 **Tauri 2 + Vue 3 + Rust** 的跨平台 SSH/SFTP 客户�
 - **SFTP 文件管理**：单栏 / 左右双栏两种视图（右键标签栏的 SFTP 标签切换），双栏可在本地与远端之间互传文件（含文件夹递归），传输带进度条且可随时取消；支持地址栏跳转、新建、重命名、删除与右键菜单。
 - **三种会话类型**：SSH、SFTP、SSH + SFTP，可在同一标签内切换终端与文件视图。
 - **仪表盘与最近连接**：展示分组数、连接数与已连接会话数，最近连接支持一键重连。
+- **操作日志**：记录连接、文件与配置等关键操作，按天写入本地 `.log` 文件，支持在设置中筛选查看并导出，保留最近 7 天。
 - **主题与布局**：亮色 / 暗色主题，侧边栏可收起。
 - **本地持久化**：SQLite 存储分组、连接与最近记录；连接密码与私钥口令均保存在系统凭据库，私钥仅保存文件路径。
 - **自动更新**：内置 Tauri Updater，更新包经 minisign 签名校验。
@@ -140,7 +141,7 @@ pnpm tauri dev
 
 ```text
 ├── src/                          # 前端
-│   ├── api/                      # 后端命令封装（connections / sftp / local / index）
+│   ├── api/                      # 后端命令封装（connections / sftp / local / logs / index）
 │   ├── components/               # 标题栏、侧边栏、标签栏、终端、SFTP、仪表盘、对话框
 │   ├── composables/              # useTabs / useTheme 等状态逻辑
 │   ├── assets/                   # 全局样式
@@ -153,6 +154,8 @@ pnpm tauri dev
 │   ├── src/
 │   │   ├── lib.rs                # 应用装配：插件、数据目录、命令注册
 │   │   ├── db_commands.rs        # 分组 / 连接 / 最近连接命令
+│   │   ├── log_commands.rs       # 操作日志查询 / 导出 / 清空命令
+│   │   ├── operation_log.rs      # 按天写入与读取 .log 日志
 │   │   ├── storage.rs            # SQLite 数据层
 │   │   ├── crypto.rs             # 凭据加解密
 │   │   ├── local_fs.rs           # 本地文件系统命令（双栏 SFTP）
