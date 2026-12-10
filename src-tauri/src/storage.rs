@@ -132,6 +132,15 @@ pub struct RecentConnection {
     pub last_used: i64,
 }
 
+/// 一条命令历史记录（按连接隔离，内容为终端中实际执行的命令文本）
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandHistoryRow {
+    pub id: i64,
+    pub command: String,
+    /// Unix 毫秒时间戳
+    pub ts: i64,
+}
+
 /// SQLite 存储实现
 pub struct Storage {
     conn: SqliteConnection,
@@ -356,6 +365,14 @@ impl Storage {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS command_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_id TEXT NOT NULL,
+                command TEXT NOT NULL,
+                ts INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_command_history_conn
+                ON command_history(connection_id, id);
             CREATE TABLE IF NOT EXISTS pending_credential_deletions (
                 connection_id TEXT PRIMARY KEY
             );",
@@ -523,6 +540,11 @@ impl Storage {
         }
         tx.execute(
             "DELETE FROM recent_connections
+             WHERE connection_id IN (SELECT id FROM connections WHERE group_id = ?1)",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM command_history
              WHERE connection_id IN (SELECT id FROM connections WHERE group_id = ?1)",
             params![id],
         )?;
@@ -923,6 +945,10 @@ impl Storage {
             "DELETE FROM recent_connections WHERE connection_id = ?1",
             params![id],
         )?;
+        tx.execute(
+            "DELETE FROM command_history WHERE connection_id = ?1",
+            params![id],
+        )?;
         tx.execute("DELETE FROM connections WHERE id = ?1", params![id])?;
         tx.commit()?;
         self.flush_pending_credential_deletions();
@@ -1068,6 +1094,105 @@ impl Storage {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM recent_connections", [])?;
         tx.commit()
+    }
+
+    /// 追加一条命令历史，并按连接裁剪到上限（超出时删除最早的记录），返回新记录 id
+    pub fn add_command_history(
+        &mut self,
+        connection_id: &str,
+        command: &str,
+        ts: i64,
+        max_entries: i64,
+    ) -> rusqlite::Result<i64> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO command_history (connection_id, command, ts) VALUES (?1, ?2, ?3)",
+            params![connection_id, command, ts],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "DELETE FROM command_history
+             WHERE connection_id = ?1 AND id NOT IN (
+                 SELECT id FROM command_history WHERE connection_id = ?1
+                 ORDER BY id DESC LIMIT ?2
+             )",
+            params![connection_id, max_entries.max(1)],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// 列出指定连接最近的命令历史（按执行时间正序）
+    pub fn list_command_history(
+        &self,
+        connection_id: &str,
+        limit: i64,
+    ) -> rusqlite::Result<Vec<CommandHistoryRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, command, ts FROM command_history
+             WHERE connection_id = ?1
+             ORDER BY id DESC
+             LIMIT ?2",
+        )?;
+        let mut rows = stmt
+            .query_map(params![connection_id, limit.max(1)], |row| {
+                Ok(CommandHistoryRow {
+                    id: row.get(0)?,
+                    command: row.get(1)?,
+                    ts: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// 按 id 删除命令历史记录，返回删除条数
+    pub fn delete_command_history(&mut self, ids: &[i64]) -> rusqlite::Result<usize> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0;
+        {
+            let mut stmt = tx.prepare("DELETE FROM command_history WHERE id = ?1")?;
+            for id in ids {
+                removed += stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// 清空命令历史：指定连接（`None` 表示全部连接），返回删除条数
+    pub fn clear_command_history(
+        &mut self,
+        connection_id: Option<&str>,
+    ) -> rusqlite::Result<usize> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = match connection_id {
+            Some(id) => tx.execute(
+                "DELETE FROM command_history WHERE connection_id = ?1",
+                params![id],
+            )?,
+            None => tx.execute("DELETE FROM command_history", [])?,
+        };
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// 读取命令历史记录所属的连接 id（用于操作日志，不读取命令内容）
+    pub fn command_history_connection_id(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT connection_id FROM command_history WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     pub fn get_setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
@@ -1998,6 +2123,74 @@ mod tests {
             .unwrap();
         storage.delete_group(&group.id).unwrap();
         assert!(storage.list_recent().unwrap().is_empty());
+
+        drop(storage);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn command_history_supports_trim_delete_and_cascade() {
+        let dir = std::env::temp_dir().join(format!("anoterm-test-history-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut storage = Storage::open_for_test(&dir).unwrap();
+        let group = storage.create_group("默认").unwrap();
+        let conn = storage.create_connection(&sample_input(&group.id)).unwrap();
+        let other = storage.create_connection(&sample_input(&group.id)).unwrap();
+
+        // 追加并按上限裁剪：只保留最近 3 条（按时间正序返回）
+        for (index, command) in ["ls", "pwd", "ls", "ls -la", "whoami"].iter().enumerate() {
+            storage
+                .add_command_history(&conn.id, command, 1000 + index as i64, 3)
+                .unwrap();
+        }
+        let rows = storage.list_command_history(&conn.id, 100).unwrap();
+        let commands: Vec<&str> = rows.iter().map(|row| row.command.as_str()).collect();
+        assert_eq!(commands, vec!["ls", "ls -la", "whoami"]);
+
+        // 读取记录所属连接（操作日志用）；不存在的记录返回 None
+        assert_eq!(
+            storage.command_history_connection_id(rows[0].id).unwrap(),
+            Some(conn.id.clone())
+        );
+        assert_eq!(storage.command_history_connection_id(-1).unwrap(), None);
+
+        // 按 id 删除单条
+        assert_eq!(storage.delete_command_history(&[rows[1].id]).unwrap(), 1);
+        assert_eq!(
+            storage.list_command_history(&conn.id, 100).unwrap().len(),
+            2
+        );
+
+        // 连接之间互相隔离；按连接清空不影响其他连接
+        storage
+            .add_command_history(&other.id, "hostname", 2000, 1000)
+            .unwrap();
+        assert_eq!(
+            storage.list_command_history(&other.id, 100).unwrap().len(),
+            1
+        );
+        assert_eq!(storage.clear_command_history(Some(&conn.id)).unwrap(), 2);
+        assert!(storage
+            .list_command_history(&conn.id, 100)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            storage.list_command_history(&other.id, 100).unwrap().len(),
+            1
+        );
+
+        // 删除连接 / 删除分组时级联清理命令历史
+        storage.delete_connection(&other.id).unwrap();
+        assert!(storage
+            .list_command_history(&other.id, 100)
+            .unwrap()
+            .is_empty());
+        let conn = storage.create_connection(&sample_input(&group.id)).unwrap();
+        storage
+            .add_command_history(&conn.id, "uptime", 3000, 1000)
+            .unwrap();
+        storage.delete_group(&group.id).unwrap();
+        assert_eq!(storage.clear_command_history(None).unwrap(), 0);
 
         drop(storage);
         std::fs::remove_dir_all(&dir).ok();

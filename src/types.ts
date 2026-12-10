@@ -221,3 +221,12 @@ export interface OperationLogPage {
   items: OperationLogItem[];
   total: number;
 }
+
+/** 一条命令历史（与后端 CommandHistoryRow 对应） */
+export interface CommandHistoryEntry {
+  id: number;
+  /** 实际执行的命令文本（多行命令以 \n 分隔，保留续行反斜杠） */
+  command: string;
+  /** Unix 毫秒时间戳 */
+  ts: number;
+}

@@ -61,7 +61,7 @@
  */
 import { computed, markRaw, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import { Info, Palette, ScrollText, ShieldCheck } from "@lucide/vue";
+import { Info, Palette, ScrollText, ShieldCheck, SquareTerminal } from "@lucide/vue";
 import { notifyError } from "../api";
 import { useTheme } from "../composables/useTheme";
 import { Button } from "./ui/button";
@@ -70,6 +70,7 @@ import AppearanceSettings from "./settings/AppearanceSettings.vue";
 import AboutSettings from "./settings/AboutSettings.vue";
 import LogsSettings from "./settings/LogsSettings.vue";
 import SecuritySettings from "./settings/SecuritySettings.vue";
+import TerminalSettings from "./settings/TerminalSettings.vue";
 
 const sections = [
   {
@@ -77,6 +78,12 @@ const sections = [
     label: "外观",
     icon: markRaw(Palette),
     component: markRaw(AppearanceSettings),
+  },
+  {
+    id: "terminal",
+    label: "终端",
+    icon: markRaw(SquareTerminal),
+    component: markRaw(TerminalSettings),
   },
   {
     id: "security",

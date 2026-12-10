@@ -18,9 +18,10 @@ mod storage;
 use std::sync::Mutex;
 
 use db_commands::{
-    clear_all_credentials, clear_recent, create_connection, create_group, delete_connection,
-    delete_group, get_credential_status, get_setting, list_groups, list_recent, rename_group,
-    reorder_tree, set_setting, update_connection,
+    add_command_history, clear_all_credentials, clear_command_history, clear_recent,
+    create_connection, create_group, delete_command_history, delete_connection, delete_group,
+    get_credential_status, get_setting, list_command_history, list_groups, list_recent,
+    rename_group, reorder_tree, set_setting, update_connection,
 };
 use local_fs::{local_drives, local_home, local_list, local_mkdir, local_remove, local_rename};
 use log_commands::{clear_operation_logs, export_operation_logs, list_operation_logs};
@@ -149,6 +150,11 @@ pub fn run() {
             list_operation_logs,
             export_operation_logs,
             clear_operation_logs,
+            // 命令历史命令
+            add_command_history,
+            list_command_history,
+            delete_command_history,
+            clear_command_history,
             // SSH 命令
             ssh_connect,
             ssh_test_connection,

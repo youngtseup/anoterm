@@ -263,9 +263,12 @@ import {
 } from "./types";
 import { useTabs } from "./composables/useTabs";
 import { useTheme } from "./composables/useTheme";
+import { useCommandHistory } from "./composables/useCommandHistory";
 
 // ---------- 全局 UI 状态 ----------
 const { isEffectiveDark, toggleTheme } = useTheme();
+/** 历史命令面板开合状态（所有标签共享，快捷键 Ctrl+Shift+H 切换） */
+const { panelOpen: historyPanelOpen, loadSettings: loadHistorySettings } = useCommandHistory();
 const sidebarCollapsed = ref(false);
 const settingsOpen = ref(false);
 
@@ -434,6 +437,15 @@ function onWindowKeydown(e: KeyboardEvent) {
   if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "Tab") {
     e.preventDefault();
     cycleSubTab(e.shiftKey ? -1 : 1);
+    return;
+  }
+  // Ctrl+Shift+H：展开 / 收起历史命令面板。
+  // 必须在捕获阶段拦截，否则 xterm 会把 Ctrl+H 当作退格发给远端。
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "h") {
+    if (!activeTabId.value) return;
+    e.preventDefault();
+    e.stopPropagation();
+    historyPanelOpen.value = !historyPanelOpen.value;
   }
 }
 
@@ -442,6 +454,7 @@ let unlistenHostKey: UnlistenFn | null = null;
 onMounted(async () => {
   refresh();
   refreshRecent();
+  void loadHistorySettings();
   window.addEventListener("keydown", onWindowKeydown, true);
   // 首次连接/指纹变更时后端发起的主机密钥确认
   unlistenHostKey = await listen<HostKeyVerify>("ssh-host-key-verify", (e) => {

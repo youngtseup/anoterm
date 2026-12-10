@@ -5,7 +5,8 @@ use zeroize::Zeroize;
 use crate::key_store::CredentialKind;
 use crate::operation_log::{OperationLogDraft, OperationLogger};
 use crate::storage::{
-    Connection, ConnectionInput, ConnectionOrder, CredentialStatus, Db, Group, RecentConnection,
+    CommandHistoryRow, Connection, ConnectionInput, ConnectionOrder, CredentialStatus, Db, Group,
+    RecentConnection, Storage,
 };
 
 /// 连接日志展示目标：`名称 (用户名@主机:端口)`。
@@ -58,6 +59,23 @@ fn changed_fields(before: &Connection, input: &ConnectionInput) -> Vec<&'static 
         changed.push("私钥口令");
     }
     changed
+}
+
+/// 命令历史所属连接的日志展示目标；连接已不存在时回退为连接 id。
+fn history_target(storage: &Storage, connection_id: &str) -> String {
+    storage
+        .get_connection(connection_id)
+        .ok()
+        .flatten()
+        .map(|connection| {
+            connection_target(
+                &connection.name,
+                &connection.username,
+                &connection.host,
+                connection.port,
+            )
+        })
+        .unwrap_or_else(|| connection_id.to_string())
 }
 
 /// 列出全部分组（含各自连接）。
@@ -435,6 +453,97 @@ pub fn set_setting(
             OperationLogDraft::error("config", "set_setting")
                 .with_target(&key)
                 .with_detail(format!("保存设置项：{key}"))
+                .with_error(e.to_string()),
+        ),
+    }
+    result.map_err(|e| e.to_string())
+}
+
+/// 追加一条命令历史（时间戳由后端生成），返回新记录 id。
+#[tauri::command]
+pub fn add_command_history(
+    state: tauri::State<'_, Db>,
+    connection_id: String,
+    command: String,
+    max_entries: i64,
+) -> Result<i64, String> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut storage = state.0.lock().map_err(|e| e.to_string())?;
+    storage
+        .add_command_history(&connection_id, &command, ts, max_entries)
+        .map_err(|e| e.to_string())
+}
+
+/// 查询指定连接最近的命令历史（按时间正序）。
+#[tauri::command]
+pub fn list_command_history(
+    state: tauri::State<'_, Db>,
+    connection_id: String,
+    limit: i64,
+) -> Result<Vec<CommandHistoryRow>, String> {
+    let storage = state.0.lock().map_err(|e| e.to_string())?;
+    storage
+        .list_command_history(&connection_id, limit)
+        .map_err(|e| e.to_string())
+}
+
+/// 按 id 删除命令历史记录，返回删除条数。
+#[tauri::command]
+pub fn delete_command_history(
+    state: tauri::State<'_, Db>,
+    logger: tauri::State<'_, OperationLogger>,
+    ids: Vec<i64>,
+) -> Result<usize, String> {
+    let mut storage = state.0.lock().map_err(|e| e.to_string())?;
+    // 命令文本可能包含敏感信息，日志只记录所属连接与条数
+    let target = ids
+        .iter()
+        .find_map(|id| storage.command_history_connection_id(*id).ok().flatten())
+        .map(|connection_id| history_target(&storage, &connection_id))
+        .unwrap_or_default();
+    let result = storage.delete_command_history(&ids);
+    match &result {
+        Ok(count) => logger.log(
+            OperationLogDraft::info("connection", "delete_command_history")
+                .with_target(target)
+                .with_detail(format!("删除 {count} 条命令历史")),
+        ),
+        Err(e) => logger.log(
+            OperationLogDraft::error("connection", "delete_command_history")
+                .with_target(target)
+                .with_detail("删除命令历史")
+                .with_error(e.to_string()),
+        ),
+    }
+    result.map_err(|e| e.to_string())
+}
+
+/// 清空命令历史（指定连接，`None` 表示全部连接），返回删除条数。
+#[tauri::command]
+pub fn clear_command_history(
+    state: tauri::State<'_, Db>,
+    logger: tauri::State<'_, OperationLogger>,
+    connection_id: Option<String>,
+) -> Result<usize, String> {
+    let mut storage = state.0.lock().map_err(|e| e.to_string())?;
+    let target = connection_id
+        .as_deref()
+        .map(|id| history_target(&storage, id))
+        .unwrap_or_else(|| "全部连接".to_string());
+    let result = storage.clear_command_history(connection_id.as_deref());
+    match &result {
+        Ok(count) => logger.log(
+            OperationLogDraft::info("connection", "clear_command_history")
+                .with_target(target)
+                .with_detail(format!("清空命令历史：{count} 条")),
+        ),
+        Err(e) => logger.log(
+            OperationLogDraft::error("connection", "clear_command_history")
+                .with_target(target)
+                .with_detail("清空命令历史")
                 .with_error(e.to_string()),
         ),
     }

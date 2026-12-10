@@ -31,6 +31,8 @@ const ACTION_LABELS: Record<string, string> = {
   delete_connection: "删除连接",
   reorder_tree: "调整顺序",
   clear_recent: "清空最近连接",
+  delete_command_history: "删除命令历史",
+  clear_command_history: "清空命令历史",
   clear_credentials: "清除所有凭据",
   set_setting: "保存设置",
   connect: "建立连接",

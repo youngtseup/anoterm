@@ -24,9 +24,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
 import { TERMINAL_MIN_CONTRAST, buildTerminalTheme, useTheme } from "../composables/useTheme";
+import { useCommandCapture } from "../composables/useCommandCapture";
 
 const props = defineProps<{ tabId: string; active?: boolean; ready?: boolean }>();
-const emit = defineEmits<{ close: [tabId: string] }>();
+const emit = defineEmits<{ close: [tabId: string]; command: [command: string] }>();
 
 const containerRef = ref<HTMLElement | null>(null);
 const { isDark, themeRevision } = useTheme();
@@ -45,6 +46,9 @@ const term = new Terminal({
   theme: buildTerminalTheme(),
 });
 const fit = new FitAddon();
+
+/** 命令捕获：从缓冲区回显还原用户在回车上实际执行的命令（含补全、历史回溯、续行） */
+const capture = useCommandCapture(term, (command) => emit("command", command));
 
 let unlistenOutput: UnlistenFn | null = null;
 let unlistenClosed: UnlistenFn | null = null;
@@ -98,7 +102,32 @@ function getSize(): { cols: number; rows: number } {
   return { cols: term.cols, rows: term.rows };
 }
 
-defineExpose({ getSize, fitAndResize });
+/** 把命令填入当前命令行（不执行），或填入并回车执行 */
+function insertText(text: string, execute: boolean) {
+  if (disposed) return;
+  term.focus();
+  // 与 xterm 的粘贴一致：远端开启 bracketed paste 时用包装序列，多行文本作为整体插入；
+  // 内容与回车一次写入，避免两次 ssh_send 的到达顺序不确定
+  const data = text.replace(/\r?\n/g, "\r");
+  const payload = term.modes.bracketedPasteMode ? `\x1b[200~${data}\x1b[201~` : data;
+  if (execute) {
+    // 由用户显式触发执行：命令内容已知，直接记录并进入 running，无需等待回显
+    sendData(`${payload}\r`);
+    emit("command", text);
+    capture.markRunning();
+  } else {
+    // 仅填入：先锚定提示符，用户回车时再按回显刮取（期间可继续编辑）
+    capture.anchorPrompt();
+    sendData(payload);
+  }
+}
+
+/** 是否停在提示符上（没有命令正在执行） */
+function isAtPrompt(): boolean {
+  return capture.isAtPrompt();
+}
+
+defineExpose({ getSize, fitAndResize, insertText, isAtPrompt });
 
 /** 复制选中文本到剪贴板 */
 function copySelection() {
@@ -206,7 +235,10 @@ onMounted(async () => {
   term.onResize(({ cols, rows }) => sendResize(cols, rows));
   fit.fit();
 
-  term.onData((data) => sendData(data));
+  term.onData((data) => {
+    sendData(data);
+    capture.handleInput(data);
+  });
   term.attachCustomKeyEventHandler(handleKey);
   selectionDisposable = term.onSelectionChange(syncSelectionState);
   window.addEventListener("focus", handleWindowFocus);
@@ -217,6 +249,7 @@ onMounted(async () => {
     if (disposed) return;
     if (e.payload.conn_id !== props.tabId) return;
     term.write(b64ToBytes(e.payload.data));
+    capture.handleOutput();
   });
 
   // 远端断开时提示并关闭 tab
@@ -237,6 +270,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  capture.dispose();
   stopClipboardWatch();
   window.removeEventListener("focus", handleWindowFocus);
   selectionDisposable?.dispose();
