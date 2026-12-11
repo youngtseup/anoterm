@@ -61,6 +61,9 @@ export function useTabs(groups: Ref<Group[]>, sidebarCollapsed: Ref<boolean>) {
       connectionType: conn.type,
       activeSub: subTabsForType(conn.type)[0],
       connected: false,
+      // 右侧栏面板默认收起，之后由每个终端独立维护自己的开合状态
+      monitorOpen: false,
+      historyOpen: false,
     };
     tabs.value.push(tab);
     activeTabId.value = tab.tabId;
@@ -82,6 +85,14 @@ export function useTabs(groups: Ref<Group[]>, sidebarCollapsed: Ref<boolean>) {
   function setSubTab(tabId: string, sub: SubKind) {
     const t = tabs.value.find((x) => x.tabId === tabId);
     if (t) t.activeSub = sub;
+  }
+
+  /** 切换当前激活 tab 的右侧栏面板（各终端独立） */
+  function toggleRightPanel(panel: "monitor" | "history") {
+    const tab = tabs.value.find((t) => t.tabId === activeTabId.value);
+    if (!tab) return;
+    if (panel === "monitor") tab.monitorOpen = !tab.monitorOpen;
+    else tab.historyOpen = !tab.historyOpen;
   }
 
   /** 关闭单个 tab，激活相邻 tab；全部关闭后回到仪表盘并展开侧边栏 */
@@ -165,6 +176,7 @@ export function useTabs(groups: Ref<Group[]>, sidebarCollapsed: Ref<boolean>) {
     selectTab,
     goHome,
     setSubTab,
+    toggleRightPanel,
     closeTab,
     closeLeft,
     closeRight,

@@ -1,11 +1,10 @@
 /**
  * 命令历史状态（全局单例）：
- * - 面板开合状态，持久化到 localStorage
  * - 记录开关与保留上限，持久化到后端设置（terminal.history）
  * - 按连接缓存历史列表：面板打开时从数据库加载，记录命令时乐观追加
  */
 
-import { reactive, ref, watch } from "vue";
+import { reactive, ref } from "vue";
 import {
   addCommandHistory,
   clearCommandHistory,
@@ -17,7 +16,6 @@ import {
 } from "../api";
 import type { CommandHistoryEntry } from "../types";
 
-const PANEL_KEY = "anoterm.history.panel";
 const SETTING_KEY = "terminal.history";
 const DEFAULT_MAX_ENTRIES = 1000;
 const MIN_MAX_ENTRIES = 100;
@@ -30,10 +28,7 @@ export interface HistorySettings {
   maxEntries: number;
 }
 
-/** 面板展开状态（所有标签共享，与 SFTP 布局一样持久化到 localStorage） */
-const panelOpen = ref(localStorage.getItem(PANEL_KEY) === "1");
-watch(panelOpen, (open) => localStorage.setItem(PANEL_KEY, open ? "1" : "0"));
-
+/** 历史记录设置（记录开关与保留上限） */
 const settings = ref<HistorySettings>({ enabled: true, maxEntries: DEFAULT_MAX_ENTRIES });
 /** 已加载的连接历史（按执行时间正序） */
 const entries = reactive(new Map<string, CommandHistoryEntry[]>());
@@ -137,7 +132,6 @@ async function clearAll(): Promise<number> {
 
 export function useCommandHistory() {
   return {
-    panelOpen,
     settings,
     entries,
     loading,

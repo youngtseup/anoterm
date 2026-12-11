@@ -71,6 +71,8 @@
             v-for="tab in tabs"
             :key="tab.tabId"
             v-show="tab.tabId === activeTabId"
+            v-model:monitor-open="tab.monitorOpen"
+            v-model:history-open="tab.historyOpen"
             :connection="getConnection(tab.connectionId)!"
             :tab-id="tab.tabId"
             :active="tab.tabId === activeTabId"
@@ -267,8 +269,8 @@ import { useCommandHistory } from "./composables/useCommandHistory";
 
 // ---------- 全局 UI 状态 ----------
 const { isEffectiveDark, toggleTheme } = useTheme();
-/** 历史命令面板开合状态（所有标签共享，快捷键 Ctrl+Shift+H 切换） */
-const { panelOpen: historyPanelOpen, loadSettings: loadHistorySettings } = useCommandHistory();
+/** 历史命令记录开关等设置（面板开合状态由各终端独立维护） */
+const { loadSettings: loadHistorySettings } = useCommandHistory();
 const sidebarCollapsed = ref(false);
 const settingsOpen = ref(false);
 
@@ -307,6 +309,7 @@ const {
   selectTab,
   goHome,
   setSubTab,
+  toggleRightPanel,
   closeTab,
   closeLeft,
   closeRight,
@@ -439,13 +442,20 @@ function onWindowKeydown(e: KeyboardEvent) {
     cycleSubTab(e.shiftKey ? -1 : 1);
     return;
   }
-  // Ctrl+Shift+H：展开 / 收起历史命令面板。
+  // Ctrl+Shift+H：展开 / 收起当前终端的历史命令面板。
   // 必须在捕获阶段拦截，否则 xterm 会把 Ctrl+H 当作退格发给远端。
   if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "h") {
     if (!activeTabId.value) return;
     e.preventDefault();
     e.stopPropagation();
-    historyPanelOpen.value = !historyPanelOpen.value;
+    toggleRightPanel("history");
+  }
+  // Ctrl+Shift+M：展开 / 收起当前终端的系统监控面板（同样在捕获阶段拦截）。
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "m") {
+    if (!activeTabId.value) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleRightPanel("monitor");
   }
 }
 

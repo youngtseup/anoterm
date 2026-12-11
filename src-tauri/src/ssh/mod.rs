@@ -34,11 +34,13 @@ pub(crate) fn detect_encrypted_by_header(content: &str) -> Option<bool> {
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use russh::client;
 use russh_sftp::client::SftpSession;
 use tauri::async_runtime::JoinHandle;
 use tokio::sync::oneshot;
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::ssh::connect::SshHandler;
 use crate::ssh::shell::ChannelWrite;
 
 /// 会话的连接元数据快照（用于操作日志，不含凭据）。
@@ -80,10 +82,16 @@ pub(crate) struct SshHandle {
     pub(crate) task: JoinHandle<()>,
 }
 
+/// 已认证的 SSH 客户端句柄。
+pub(crate) type SshSession = client::Handle<SshHandler>;
+
 /// 一个 tab 会话的全部状态：可选 shell 通道与 SFTP 会话。
 pub(crate) struct ConnState {
     pub(crate) shell: Option<SshHandle>,
     pub(crate) sftp: Option<Arc<SftpSession>>,
+    /// SSH 客户端句柄：系统监控等命令可据此打开独立的 exec 通道，
+    /// 避免干扰用户正在使用的终端。
+    pub(crate) session: Arc<AsyncMutex<SshSession>>,
     pub(crate) info: SessionInfo,
 }
 

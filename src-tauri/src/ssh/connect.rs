@@ -56,7 +56,7 @@ fn public_key_info(key: &PublicKeyOrCertificate) -> (String, String, String) {
 }
 
 /// russh 客户端回调：TOFU 主机密钥校验（首次确认保存，变更时警告确认）。
-struct SshHandler {
+pub(crate) struct SshHandler {
     app: AppHandle,
     conn_id: String,
     host: String,
@@ -574,6 +574,8 @@ async fn open_ssh_session(
         &auth.key_passphrase,
     )
     .await?;
+    // 句柄需随会话常驻：系统监控会在同一连接上打开独立的 exec 通道
+    let session = Arc::new(tokio::sync::Mutex::new(session));
 
     // 认证成功，记录最近连接（失败仅忽略，不影响本次连接）
     if let Ok(mut storage) = db.0.lock() {
@@ -594,12 +596,15 @@ async fn open_ssh_session(
     let mut state_out = ConnState {
         shell: None,
         sftp: None,
+        session: session.clone(),
         info,
     };
 
     // 打开 shell 终端通道并启动输出泵
     if open_shell {
         let channel = session
+            .lock()
+            .await
             .channel_open_session()
             .await
             .map_err(|e| e.to_string())?;
@@ -631,6 +636,8 @@ async fn open_ssh_session(
     // 打开 SFTP 子系统通道
     if open_sftp {
         let channel = session
+            .lock()
+            .await
             .channel_open_session()
             .await
             .map_err(|e| format!("SFTP 通道打开失败: {e}"))?;

@@ -3,6 +3,7 @@
 //! 模块划分：
 //! - [`db_commands`]：数据库（分组/连接/最近连接）命令
 //! - [`ssh`]：SSH/SFTP 会话管理（连接、终端、文件操作）
+//! - [`sys_stats`]：远端系统监控（CPU / 内存 / 磁盘）
 //! - [`local_fs`]：本地文件系统命令（SFTP 双栏模式的本地侧）
 //! - [`storage`]：SQLite 数据层
 
@@ -14,6 +15,7 @@ mod log_commands;
 mod operation_log;
 mod ssh;
 mod storage;
+mod sys_stats;
 
 use std::sync::Mutex;
 
@@ -35,6 +37,7 @@ use ssh::sftp::{
 use ssh::shell::{ssh_disconnect, ssh_resize, ssh_send};
 use ssh::{HostKeyState, SshManager};
 use storage::{Db, Storage};
+use sys_stats::{system_stats, SysMonitor};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -101,6 +104,7 @@ pub fn run() {
             app.manage(SshManager(Default::default()));
             app.manage(HostKeyState::default());
             app.manage(Transfers::default());
+            app.manage(SysMonitor::default());
 
             // 主窗口在代码中创建：配置窗口不支持开启 WebView 剪贴板访问
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
@@ -179,7 +183,9 @@ pub fn run() {
             local_list,
             local_mkdir,
             local_rename,
-            local_remove
+            local_remove,
+            // 系统监控命令
+            system_stats
         ])
         .run(context)
         .expect("error while running tauri application");

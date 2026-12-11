@@ -1,5 +1,5 @@
 <template>
-  <aside class="flex shrink-0 flex-col border-l border-border bg-background">
+  <aside class="flex min-h-0 flex-1 flex-col bg-background">
     <header class="flex h-10 shrink-0 items-center gap-1.5 border-b border-border px-2">
       <History class="size-4 shrink-0 text-muted-foreground" />
       <span class="text-[12.5px] font-medium">历史命令</span>

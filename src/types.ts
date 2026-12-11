@@ -97,6 +97,10 @@ export interface TerminalTab {
   activeSub: SubKind;
   /** 会话是否已建立（ssh_connect 成功） */
   connected: boolean;
+  /** 右侧栏：系统监控面板是否展开（各终端独立） */
+  monitorOpen: boolean;
+  /** 右侧栏：历史命令面板是否展开（各终端独立） */
+  historyOpen: boolean;
 }
 
 /** 最近连接（后端快照记录） */
@@ -229,4 +233,25 @@ export interface CommandHistoryEntry {
   command: string;
   /** Unix 毫秒时间戳 */
   ts: number;
+}
+
+/** 远端系统监控快照（与后端 SystemStats 对应，监控对象为 SSH 连接的目标主机） */
+export interface SystemStats {
+  /** 整体 CPU 使用率（0-100）；首次采样或远端不支持时为 null */
+  cpu: number | null;
+  /** 内存总量（字节，0 表示未取到） */
+  memoryTotal: number;
+  /** 已用内存（字节） */
+  memoryUsed: number;
+  disks: DiskStats[];
+}
+
+/** 远端单个磁盘分区的使用情况 */
+export interface DiskStats {
+  /** 挂载点短名称（根分区为 "/"） */
+  name: string;
+  /** 完整挂载点 */
+  mount: string;
+  total: number;
+  used: number;
 }

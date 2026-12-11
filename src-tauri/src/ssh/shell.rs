@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::operation_log::{OperationLogDraft, OperationLogger};
 use crate::ssh::SshManager;
+use crate::sys_stats::SysMonitor;
 
 /// 终端通道的写入端类型别名。
 pub(crate) type ChannelWrite = ChannelWriteHalf<Msg>;
@@ -79,6 +80,10 @@ pub(crate) async fn pump(
                     .with_detail("远端关闭了终端通道"),
             );
         }
+        // 会话已结束，清理该连接的系统监控 CPU 采样记录
+        if let Some(monitor) = app.try_state::<SysMonitor>() {
+            monitor.forget(&conn_id);
+        }
     }
 
     let _ = app.emit(
@@ -131,6 +136,7 @@ pub async fn ssh_resize(
 pub async fn ssh_disconnect(
     state: State<'_, SshManager>,
     logger: State<'_, OperationLogger>,
+    monitor: State<'_, SysMonitor>,
     conn_id: String,
 ) -> Result<(), String> {
     let (removed, info) = {
@@ -138,6 +144,7 @@ pub async fn ssh_disconnect(
         let info = map.get(&conn_id).map(|connection| connection.info.clone());
         (map.remove(&conn_id), info)
     };
+    monitor.forget(&conn_id);
     if let Some(c) = removed {
         if let Some(shell) = c.shell {
             shell.task.abort();
